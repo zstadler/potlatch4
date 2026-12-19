@@ -80,7 +80,8 @@ export function backgroundStyle(bg: Background): StyleSpecification | string {
   const style: StyleSpecification = {
     version: 8,
     sources: {},
-    layers: [{ id: 'background', type: 'background', paint: { 'background-color': '#ffffff' } }]
+    // Potlatch 3's map backdrop colour
+    layers: [{ id: 'background', type: 'background', paint: { 'background-color': '#ffffea' } }]
   };
   if (bg.type === 'none') return style;
   const keyName = apiKeyName(bg.url);
