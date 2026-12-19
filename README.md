@@ -24,6 +24,10 @@ URL parameters: `lat`, `lon`, `zoom` (Potlatch zoom), `bg` (background id), `sty
 
 The headless scripts use Chrome at `/usr/bin/google-chrome` (override with `CHROME_PATH`) with SwiftShader for WebGL2, which MapLibre 6 requires.
 
+## Licence
+
+MIT (see [LICENSE](LICENSE)). Third-party assets keep their own licences, listed below.
+
 ## Credits
 
 - Stylesheets, icons and the DejaVu-based label font setup come from [Potlatch 3](https://github.com/systemed/potlatch3) (WTFPL). Most POI icons are from the SJJB Map Icons (CC0). DejaVu fonts are under the Bitstream Vera / DejaVu licence.
