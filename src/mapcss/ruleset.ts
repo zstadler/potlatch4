@@ -1,7 +1,9 @@
 import type { Entity } from '../osm/model';
-import { CSS_COLORS } from './colors';
+import { parseCSSColor } from './colors';
 import { Expression } from './eval';
 import { InstructionStyle, Style, StyleList, TagValue } from './styles';
+
+export { parseCSSColor };
 
 export type StyleTags = Record<string, string>;
 
@@ -123,7 +125,7 @@ export class StyleChooser {
           root.assignSetTags(tags);
           continue;
         }
-        const hasEvals = Object.keys(root.evals).length > 0;
+        const hasEvals = Object.keys(root.evals).length > 0 || Object.keys(root.tagvalues).length > 0;
         if (root.kind === 'shape') {
           a = sl.shapeStyles;
           if (root.num('width') > sl.maxwidth && !root.evals.width) sl.maxwidth = root.num('width');
@@ -201,24 +203,10 @@ const UNDERLINE = /^underline$/i;
 const CAPS = /^uppercase$/i;
 const CENTER = /^center$/i;
 const FALSE = /^(no|false|0)$/i;
-const HEX = /^#([0-9a-f]+)$/i;
 const COLOR = /color$/;
 const IMPORT = /@import\s*[^'"]*['"]([^'"]+)['"][^;]*;/g;
 
 const enum Prev { None, Zoom = 2, Group, Condition, Object, Declaration, Subpart }
-
-/** Convert a CSS colour name or #rgb / #rrggbb to an integer, as Potlatch 3 did (unknown values are black). */
-export function parseCSSColor(colorStr: string): number {
-  const s = colorStr.toLowerCase();
-  if (CSS_COLORS[s] !== undefined) return CSS_COLORS[s];
-  const m = HEX.exec(s);
-  if (m) {
-    const h = m[1];
-    if (h.length === 3) return parseInt(h[0] + h[0] + h[1] + h[1] + h[2] + h[2], 16);
-    if (h.length === 6) return parseInt(h, 16);
-  }
-  return 0;
-}
 
 /** A parsed MapCSS stylesheet (Potlatch 3 RuleSet). */
 export class RuleSet {
@@ -269,11 +257,13 @@ export class RuleSet {
       } else if ((o = CLASS.exec(css))) {
         if (previous === Prev.Declaration) { this.choosers.push(sc); sc = new StyleChooser(); }
         take(o);
+        if (!this.continuesRule(previous)) sc.currentChain.addRule();
         sc.currentChain.addConditionToLast(new Condition('set', o[1]));
         previous = Prev.Condition;
       } else if ((o = NOT_CLASS.exec(css))) {
         if (previous === Prev.Declaration) { this.choosers.push(sc); sc = new StyleChooser(); }
         take(o);
+        if (!this.continuesRule(previous)) sc.currentChain.addRule();
         sc.currentChain.addConditionToLast(new Condition('unset', o[1]));
         previous = Prev.Condition;
       } else if ((o = ZOOM.exec(css))) {
@@ -317,6 +307,11 @@ export class RuleSet {
     if (previous === Prev.Declaration) this.choosers.push(sc);
   }
 
+  /** Whether a class selector after `previous` belongs to the current rule (else it starts a new one, as `:area {...}` does). */
+  private continuesRule(previous: Prev): boolean {
+    return previous === Prev.Object || previous === Prev.Zoom || previous === Prev.Condition || previous === Prev.Subpart;
+  }
+
   /** Parse a zoom selector such as 15-17, 15-, -17 or 16. */
   private parseZoom(s: string): [number, number] | null {
     let o: RegExpExecArray | null;
@@ -335,10 +330,10 @@ export class RuleSet {
     if ((o = CONDITION_SET.exec(s))) return new Condition('set', o[1]);
     if ((o = CONDITION_UNSET.exec(s))) return new Condition('unset', o[1]);
     if ((o = CONDITION_NE.exec(s))) return new Condition('ne', o[1], o[2]);
-    if ((o = CONDITION_GT.exec(s))) return new Condition('>', o[1], o[2]);
     if ((o = CONDITION_GE.exec(s))) return new Condition('>=', o[1], o[2]);
-    if ((o = CONDITION_LT.exec(s))) return new Condition('<', o[1], o[2]);
+    if ((o = CONDITION_GT.exec(s))) return new Condition('>', o[1], o[2]);
     if ((o = CONDITION_LE.exec(s))) return new Condition('<=', o[1], o[2]);
+    if ((o = CONDITION_LT.exec(s))) return new Condition('<', o[1], o[2]);
     if ((o = CONDITION_REGEX.exec(s))) return new Condition('regex', o[1], o[2]);
     if ((o = CONDITION_EQ.exec(s))) return new Condition('eq', o[1], o[2]);
     return null;
@@ -365,7 +360,7 @@ export class RuleSet {
       else if ((o = EXIT.exec(a))) { xs.breaker = true; xs.edited = true; }
     }
     let sub = 5;
-    if (t.z_index) { sub = Number(t.z_index) >>> 0; delete t.z_index; }
+    if (t.z_index) { const z = Number(t.z_index); if (!isNaN(z)) sub = z; delete t.z_index; }
     ss.sublayer = ps.sublayer = ts.sublayer = hs.sublayer = sub;
     xs.sublayer = 10;
     let inter = true;

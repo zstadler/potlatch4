@@ -141,3 +141,18 @@ export const CSS_COLORS: Record<string, number> = {
   yellow: 0xffff00,
   yellowgreen: 0x9acd32
 };
+
+const HEX = /^#([0-9a-f]+)$/i;
+
+/** Convert a CSS colour name or #rgb / #rrggbb to an integer, as Potlatch 3 did (unknown values are black). */
+export function parseCSSColor(colorStr: string): number {
+  const s = colorStr.toLowerCase();
+  if (CSS_COLORS[s] !== undefined) return CSS_COLORS[s];
+  const m = HEX.exec(s);
+  if (m) {
+    const h = m[1];
+    if (h.length === 3) return parseInt(h[0] + h[0] + h[1] + h[1] + h[2] + h[2], 16);
+    if (h.length === 6) return parseInt(h, 16);
+  }
+  return 0;
+}

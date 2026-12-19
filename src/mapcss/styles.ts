@@ -1,3 +1,4 @@
+import { parseCSSColor } from './colors';
 import { Expression } from './eval';
 
 /**
@@ -57,7 +58,7 @@ export class TagValue {
   }
 
   /** The tag's value in `tags`. */
-  getValue(tags: Record<string, string>): string | undefined {
+  getValue(tags: Record<string, string | number>): string | number | undefined {
     return tags[this.key];
   }
 }
@@ -143,9 +144,22 @@ export class Style {
     }
   }
 
-  /** Run eval() properties against `tags`. */
+  /** Run eval() and tag() properties against `tags`. A tag() whose tag is missing leaves the property unset. */
   runEvals(tags: Record<string, string | number>): void {
     for (const [k, e] of Object.entries(this.evals)) this.props[k] = e.exec(tags);
+    for (const [k, tv] of Object.entries(this.tagvalues)) {
+      const v = tags[tv.key];
+      const kind = this.table[k].kind;
+      // Potlatch's `text` holds the name of the tag to show, so text: tag('name') means that tag.
+      if (k === 'text') this.props[k] = tv.key;
+      else if (v === undefined || v === '') this.props[k] = defaultFor(kind);
+      else if (k.endsWith('color')) this.props[k] = parseCSSColor(String(v));
+      else if (kind === 'array') this.props[k] = String(v).split(',').map(Number);
+      else if (kind === 'number') this.props[k] = Number(v);
+      else if (kind === 'uint') this.props[k] = Math.max(0, Math.trunc(Number(v))) || 0;
+      else if (kind === 'boolean') this.props[k] = !/^(no|false|0)$/i.test(String(v));
+      else this.props[k] = String(v);
+    }
   }
 
   /** Set a property from its stylesheet value, cast to the property's type. */

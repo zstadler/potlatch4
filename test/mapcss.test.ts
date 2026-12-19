@@ -87,3 +87,35 @@ describe('MapCSS parser', () => {
     expect(styled).toBeGreaterThan(g.ways.size * 0.8);
   });
 });
+
+describe('MapCSS fixes beyond Potlatch 3', () => {
+  it('parses >= and <= conditions', () => {
+    const rs = ruleset('node[population>=5000] { icon-image: circle; } node[population<=100] { icon-image: square; }');
+    const big = new Node(1, 0, 0, { population: '5000' });
+    const small = new Node(2, 0, 0, { population: '100' });
+    expect(rs.getStyles(big, { ...big.tags }, 17).pointStyles.default.str('icon_image')).toBe('circle');
+    expect(rs.getStyles(small, { ...small.tags }, 17).pointStyles.default.str('icon_image')).toBe('square');
+  });
+
+  it('accepts selectors that start with a class', () => {
+    const rs = ruleset(':selected { color: red; width: 3; } way[highway], .path { color: blue; width: 1; }');
+    const w = new Way(1, {});
+    expect(rs.getStyles(w, { ':selected': 'yes' }, 17).shapeStyles.default.num('color')).toBe(0xff0000);
+    expect(rs.getStyles(w, { '.path': 'yes' }, 17).shapeStyles.default.num('color')).toBe(0x0000ff);
+  });
+
+  it('keeps negative and fractional z-index values', () => {
+    const rs = ruleset('way { z-index: -1; width: 1; } way[a] { z-index: 4.5; width: 1; }');
+    expect(rs.choosers[0].styles[0].sublayer).toBe(-1);
+    expect(rs.choosers[1].styles[0].sublayer).toBe(4.5);
+  });
+
+  it('applies tag() values', () => {
+    const rs = ruleset("way { width: tag('width'); color: tag('colour'); text: tag('name'); }");
+    const w = new Way(1, { width: '6', colour: 'red', name: 'X' });
+    const sl = rs.getStyles(w, { ...w.tags }, 17);
+    expect(sl.shapeStyles.default.num('width')).toBe(6);
+    expect(sl.shapeStyles.default.num('color')).toBe(0xff0000);
+    expect(sl.textStyles.default.str('text')).toBe('name');
+  });
+});
