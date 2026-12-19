@@ -196,12 +196,13 @@ export class Graph {
    * Drop ways that lie entirely outside a box, with their nodes unless other ways use them, and POIs
    * outside it (Potlatch 3 Connection.purgeOutside). Entities in `keep` stay. Relations are kept.
    */
-  purgeOutside(west: number, south: number, east: number, north: number, keep: Set<Entity> = new Set()): void {
+  purgeOutside(boxes: { west: number; south: number; east: number; north: number }[], keep: Set<Entity> = new Set()): void {
+    const inside = (n: Node) => boxes.some(b => n.lon >= b.west && n.lon <= b.east && n.lat >= b.south && n.lat <= b.north);
     for (const w of [...this.ways.values()]) {
       if (keep.has(w)) continue;
       const lons = w.nodes.map(n => n.lon);
       const lats = w.nodes.map(n => n.lat);
-      if (w.nodes.length > 0 && Math.max(...lons) >= west && Math.min(...lons) <= east && Math.max(...lats) >= south && Math.min(...lats) <= north) continue;
+      if (w.nodes.length > 0 && boxes.some(b => Math.max(...lons) >= b.west && Math.min(...lons) <= b.east && Math.max(...lats) >= b.south && Math.min(...lats) <= b.north)) continue;
       for (const n of w.nodes) {
         n.parents.delete(w);
         if (!n.hasParentWays && !keep.has(n)) this.removeNode(n);
@@ -210,7 +211,7 @@ export class Graph {
     }
     for (const n of [...this.nodes.values()]) {
       if (n.hasParentWays || keep.has(n)) continue;
-      if (n.lon < west || n.lon > east || n.lat < south || n.lat > north) this.removeNode(n);
+      if (!inside(n)) this.removeNode(n);
     }
   }
 

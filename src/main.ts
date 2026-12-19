@@ -42,35 +42,63 @@ const view = new MapView(document.getElementById('map')!, renderer, {
 }, background);
 let fetchSet = new FetchSet();
 let pending = 0;
+let styleError = '';
+let lastStatus = '';
 
-/** Show a status message. */
+/** Show a status message, after any stylesheet error so that it stays visible. */
 function status(text: string): void {
-  statusEl.textContent = text;
+  lastStatus = text;
+  statusEl.textContent = styleError ? `${styleError} | ${text}` : text;
 }
 
-/** Load and apply a stylesheet. */
+/** Fetch a stylesheet file, failing on HTTP errors rather than parsing an error page. */
+async function fetchText(url: string): Promise<string> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  return response.text();
+}
+
+/** Load and apply a stylesheet. On failure the previous stylesheet stays and the status bar says why. */
 async function loadStylesheet(url: string): Promise<void> {
-  const css = await loadNestedCSS(url, async u => (await fetch(u)).text());
-  const rs = new RuleSet();
-  rs.parse(css);
-  renderer.setRuleset(rs);
-  view.redraw();
+  try {
+    const css = await loadNestedCSS(url, fetchText);
+    const rs = new RuleSet();
+    rs.parse(css);
+    renderer.setRuleset(rs);
+    styleError = '';
+    view.redraw();
+  } catch (e) {
+    styleError = `Stylesheet failed to load: ${(e as Error).message}`;
+    status(lastStatus);
+  }
+}
+
+/** The visible area as boxes within -180..180 longitude, split in two where it crosses the antimeridian. */
+function viewBoxes(): BBox[] {
+  const b = view.bounds();
+  const south = Math.max(b.south, -90);
+  const north = Math.min(b.north, 90);
+  const width = b.east - b.west;
+  if (width >= 360) return [{ west: -180, south, east: 180, north }];
+  const west = ((b.west + 180) % 360 + 360) % 360 - 180;
+  const east = west + width;
+  if (east <= 180) return [{ west, south, east, north }];
+  return [{ west, south, east: 180, north }, { west: -180, south, east: east - 360, north }];
 }
 
 /** Load OSM data for the parts of the visible area not yet downloaded (Potlatch 3 XMLConnection.loadBbox). */
 async function loadData(force = false): Promise<void> {
   if (view.zoom < MIN_DATA_ZOOM) { status(`Zoom in to ${MIN_DATA_ZOOM} to load data`); return; }
-  const b = view.bounds();
+  const views = viewBoxes().map(b => Box.fromBbox(b.west, b.south, b.east, b.north));
   if (graph.ways.size > MAX_WAYS) {
     const sel = renderer.selection.selected;
-    graph.purgeOutside(b.west, b.south, b.east, b.north, new Set(sel ? [sel] : []));
+    graph.purgeOutside(viewBoxes(), new Set(sel ? [sel] : []));
     fetchSet = new FetchSet();
-    fetchSet.add(Box.fromBbox(b.west, b.south, b.east, b.north));
+    for (const v of views) fetchSet.add(v);
     renderer.invalidate();
     view.redraw();
   }
-  const viewBox = Box.fromBbox(b.west, b.south, b.east, b.north);
-  const boxes = force ? [viewBox] : fetchSet.getBoxes(viewBox, MAX_BBOXES);
+  const boxes = force ? views : views.flatMap(v => fetchSet.getBoxes(v, MAX_BBOXES));
   await Promise.all(boxes.map(box => loadBox(box)));
 }
 
@@ -78,7 +106,10 @@ async function loadData(force = false): Promise<void> {
 async function loadBox(box: Box): Promise<void> {
   const xmargin = (box.right - box.left) * MARGIN;
   const ymargin = (box.top - box.bottom) * MARGIN;
-  const bbox: BBox = { west: box.left - xmargin, south: box.bottom - ymargin, east: box.right + xmargin, north: box.top + ymargin };
+  const bbox: BBox = {
+    west: Math.max(box.left - xmargin, -180), south: Math.max(box.bottom - ymargin, -90),
+    east: Math.min(box.right + xmargin, 180), north: Math.min(box.top + ymargin, 90)
+  };
   if ((bbox.east - bbox.west) * (bbox.north - bbox.south) > MAX_AREA) { status('Area too large to load'); return; }
   pending++;
   status('Loading data...');
@@ -114,15 +145,16 @@ document.getElementById('load')!.onclick = () => loadData(true);
 view.onSelect = showInfo;
 
 const ready = (async () => {
-  await loadStylesheet(styleSelect.value);
   const fixture = params.get('fixture');
+  const stylesheet = loadStylesheet(styleSelect.value);
+  if (!fixture) view.map.on('moveend', () => loadData());
+  await stylesheet;
   if (fixture) {
     graph.loadJSON(await (await fetch(fixture)).json());
     renderer.invalidate();
     view.redraw();
     status(`${graph.ways.size} ways, ${graph.nodes.size} nodes loaded from fixture`);
   } else {
-    view.map.on('moveend', () => loadData());
     await loadData();
   }
   const select = params.get('select');

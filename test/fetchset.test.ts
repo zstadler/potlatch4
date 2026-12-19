@@ -54,7 +54,7 @@ describe('Graph.purgeOutside', () => {
       { type: 'node', id: 5, lat: 0, lon: 7, tags: { amenity: 'bench' } },
       { type: 'way', id: 10, nodes: [1, 2] }, { type: 'way', id: 11, nodes: [2, 3, 4] }, { type: 'way', id: 12, nodes: [3, 4] }
     ] as never[] });
-    g.purgeOutside(-0.5, -0.5, 1.5, 0.5);
+    g.purgeOutside([{ west: -0.5, south: -0.5, east: 1.5, north: 0.5 }]);
     expect([...g.ways.keys()]).toEqual([10, 11]);
     expect(g.nodes.has(5)).toBe(false);
     expect(g.nodes.has(3)).toBe(true);
