@@ -11,6 +11,7 @@
     "test": "vitest run",
     "screenshot": "node scripts/screenshot.mjs",
     "e2e": "node scripts/e2e.mjs",
+    "visual": "node scripts/visual.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -19,6 +20,8 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
+    "pixelmatch": "^8.0.0",
+    "pngjs": "^7.0.0",
     "puppeteer-core": "^26.3.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.4",

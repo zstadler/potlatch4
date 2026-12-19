@@ -224,7 +224,11 @@ view.setDimming(dimBox.checked);
 document.getElementById('load')!.onclick = () => loadData(true);
 view.onSelect = showInfo;
 
+/** Labels are drawn on a canvas, which does not wait for web fonts, so redraw once all DejaVu faces have loaded. */
+const fonts = Promise.all(['', 'bold ', 'italic ', 'italic bold '].map(f => document.fonts.load(`${f}12px DejaVu`))).then(() => view.redraw());
+
 const ready = (async () => {
+  await fonts;
   const fixture = params.get('fixture');
   const stylesheet = loadStylesheet(styleSelect.value);
   if (!fixture) view.map.on('moveend', () => loadData());

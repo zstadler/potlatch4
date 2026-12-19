@@ -2,11 +2,13 @@
 /**
  * End-to-end check of milestone 1 interactions in headless Chrome, with real mouse events:
  * select a way by clicking it, pan by dragging, zoom with the wheel, and deselect by clicking empty map.
- * Uses the offline fixture, so it needs no network. Exits non-zero on failure.
+ * Then opens objects from the address as iD does, and checks that a lake larger than the view is filled.
+ * Uses offline fixtures and recorded OSM API responses, so it needs no network. Exits non-zero on failure.
  */
 import { mkdirSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
 import { createServer } from 'vite';
+import { mockApi } from './mock-api.mjs';
 
 const server = await createServer({ server: { port: 1422, strictPort: true }, logLevel: 'warn' });
 await server.listen();
@@ -84,6 +86,70 @@ try {
   const cleared = await page.evaluate(() => window.p4.renderer.selection.selected === null);
   check('click on empty map deselects', !!empty && cleared);
   await page.screenshot({ path: 'screenshots/e2e-final.png' });
+
+  /** Open `query` with recorded API data and wait until downloads have finished. */
+  const open = async query => {
+    const p = await browser.newPage();
+    await p.setViewport({ width: 1280, height: 800 });
+    const requests = await mockApi(p);
+    await p.goto(`http://localhost:1422/${query}`);
+    await p.waitForFunction(() => window.p4);
+    await p.evaluate(() => window.p4.ready());
+    await settle(p);
+    return { p, requests };
+  };
+  /** Wait for downloads started by map moves. */
+  const settle = async p => {
+    await new Promise(r => setTimeout(r, 700));
+    await p.evaluate(() => window.p4.ready());
+  };
+  /** The page's state: address, zoom, centre, selection, status, and whether the Dead Sea is filled at the view centre. */
+  const state = p => p.evaluate(() => {
+    const { view, renderer, graph } = window.p4;
+    const sel = renderer.selection.selected;
+    const rel = graph.relations.get(9351124);
+    const canvas = view.canvas;
+    const [r, g, b, a] = canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data;
+    const c = view.map.getCenter();
+    return {
+      hash: location.hash, zoom: view.zoom, lat: c.lat, lon: c.lng, selected: sel ? `${sel.type}/${sel.id}` : null,
+      status: document.getElementById('status').textContent,
+      lakeRings: rel ? (renderer.rings.get(rel) ?? []).length : 0, centreBlue: a > 0 && b > r && b > g
+    };
+  });
+
+  let { p, requests } = await open('?bg=none&relation=9351124');
+  let s = await state(p);
+  check('relation= selects the relation', s.selected === 'relation/9351124', s.selected);
+  check('relation= zooms to it and writes #map= with 4 decimals', /^#map=10(\.\d+)?\/31\.5\d{3}\/35\.4\d{3}$/.test(s.hash), s.hash);
+  check('relation= downloads it whole and fills it', requests.includes('relation/9351124/full.json') && s.lakeRings === 1 && s.centreBlue, `${requests.join(', ')}; rings ${s.lakeRings}`);
+  await p.screenshot({ path: 'screenshots/e2e-relation.png' });
+  await p.close();
+
+  ({ p, requests } = await open('?bg=none&node=802929214#map=18/31.612140/35.564859'));
+  s = await state(p);
+  check('#map= sets the view and stays as given', s.zoom === 18 && Math.abs(s.lat - 31.61214) < 1e-6 && Math.abs(s.lon - 35.564859) < 1e-6 && s.hash === '#map=18/31.612140/35.564859', s.hash);
+  check('node= selects the node', s.selected === 'node/802929214', s.selected);
+  check('an incomplete filled lake in view is downloaded whole', requests.filter(r => r === 'relation/9351124/full.json').length === 1 && s.lakeRings === 1, requests.join(', '));
+  await p.close();
+
+  ({ p, requests } = await open('?bg=none&way=1078556618'));
+  s = await state(p);
+  check('way= selects the way and zooms to it, at most to 18', s.selected === 'way/1078556618' && s.zoom === 18 && s.hash.startsWith('#map=18/31.77'), `${s.selected} ${s.hash}`);
+  await p.close();
+
+  ({ p, requests } = await open('?bg=none&zoom=16&lat=31.6121&lon=35.5649'));
+  s = await state(p);
+  check('panning onto the lake fills it after one whole download', requests.filter(r => r === 'relation/9351124/full.json').length === 1 && s.lakeRings === 1, `rings ${s.lakeRings}`);
+  await p.evaluate(() => window.p4.view.map.setZoom(13));
+  await settle(p);
+  const zoomedOut = (await state(p)).status;
+  const before16 = requests.length;
+  await p.evaluate(() => window.p4.view.map.setZoom(15));
+  await settle(p);
+  s = await state(p);
+  check('status asks to zoom in below 15, and shows counts when back in a downloaded area', zoomedOut.includes('Zoom in') && /loaded/.test(s.status) && requests.length === before16, `"${zoomedOut}" then "${s.status}"`);
+  await p.close();
 } finally {
   await browser.close();
   await server.close();
