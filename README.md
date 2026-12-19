@@ -30,5 +30,6 @@ MIT (see [LICENSE](LICENSE)). Third-party assets keep their own licences, listed
 
 ## Credits
 
+- `src/osm/multipolygon.ts` is adapted from [iD](https://github.com/openstreetmap/iD) (ISC, © iD Contributors); its notice is kept in the file.
 - Stylesheets, icons and the DejaVu-based label font setup come from [Potlatch 3](https://github.com/systemed/potlatch3) (WTFPL). Most POI icons are from the SJJB Map Icons (CC0). DejaVu fonts are under the Bitstream Vera / DejaVu licence.
 - `test/fixtures/jerusalem.json` is OpenStreetMap data, © OpenStreetMap contributors, ODbL.

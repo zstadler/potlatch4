@@ -1,4 +1,5 @@
-import { Entity, Graph, Node, Way } from '../osm/model';
+import { Entity, Graph, Node, Relation, Way } from '../osm/model';
+import { multipolygonRings, type Polygon } from '../osm/multipolygon';
 import type { RuleSet, StyleTags } from '../mapcss/ruleset';
 import type { Style, StyleList } from '../mapcss/styles';
 
@@ -81,6 +82,8 @@ export class Renderer {
   onImageLoad: () => void = () => {};
   private projected = new Map<Node, [number, number]>();
   private styleCache = new Map<Entity, { key: string; sl: StyleList; tags: StyleTags }>();
+  private areaStyleCache = new Map<Entity, { key: string; sl: StyleList; tags: StyleTags }>();
+  private rings = new Map<Relation, Polygon[]>();
   private hits: Hit[] = [];
 
   /** Create a renderer for `graph`. */
@@ -98,7 +101,9 @@ export class Renderer {
   /** Forget cached projections and styles after the graph changed. */
   invalidate(): void {
     this.styleCache.clear();
+    this.areaStyleCache.clear();
     this.projected.clear();
+    this.rings.clear();
   }
 
   /** Start loading an icon or fill image referenced by the stylesheet. */
@@ -120,22 +125,45 @@ export class Renderer {
     return p;
   }
 
+  /** Mercator x of a node relative to the view centre, wrapped across the antimeridian. */
+  private relX(x: number, view: View): number {
+    const dx = x - view.centerX;
+    return dx - Math.round(dx);
+  }
+
   /** Screen position of a node in `view`. */
   private screen(n: Node, view: View): [number, number] {
     const [x, y] = this.project(n);
-    return [(x - view.centerX) * view.worldSize + view.width / 2, (y - view.centerY) * view.worldSize + view.height / 2];
+    return [this.relX(x, view) * view.worldSize + view.width / 2, (y - view.centerY) * view.worldSize + view.height / 2];
+  }
+
+  /** Whether any of `nodes` could be on screen, by their bounding box. */
+  private visible(nodes: Node[], view: View): boolean {
+    const halfW = view.width / 2 / view.worldSize;
+    const halfH = view.height / 2 / view.worldSize;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const n of nodes) {
+      const [px, py] = this.project(n);
+      const x = this.relX(px, view);
+      const y = py - view.centerY;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    return !(x1 < -halfW || x0 > halfW || y1 < -halfH || y0 > halfH);
   }
 
   /** StyleList for an entity with its state classes, cached per zoom and state. */
-  private styles(entity: Entity, baseTags: StyleTags, classes: string[], zoom: number, styleUntagged = true): { sl: StyleList; tags: StyleTags } {
+  private styles(entity: Entity, baseTags: StyleTags, classes: string[], zoom: number, styleUntagged = true, cache: Map<Entity, { key: string; sl: StyleList; tags: StyleTags }> = this.styleCache, cacheKey: Entity = entity): { sl: StyleList; tags: StyleTags } {
     const key = `${zoom}|${classes.join(',')}`;
-    const cached = this.styleCache.get(entity);
+    const cached = cache.get(cacheKey);
     if (cached && cached.key === key) return cached;
     const tags: StyleTags = { ...baseTags };
     for (const c of classes) tags[`:${c}`] = 'yes';
     const sl = this.ruleset!.getStyles(entity, tags, zoom, styleUntagged);
     const entry = { key, sl, tags };
-    this.styleCache.set(entity, entry);
+    cache.set(cacheKey, entry);
     return entry;
   }
 
@@ -147,31 +175,21 @@ export class Renderer {
     const buckets: LayerBucket[] = [];
     for (let l = MIN_LAYER; l <= MAX_LAYER; l++) buckets.push({ fill: new Map(), casing: [], stroke: new Map(), names: [], wayHits: [], nodeHits: [] });
     const bucket = (layer: number) => buckets[Math.min(Math.max(Math.round(layer) || 0, MIN_LAYER), MAX_LAYER) - MIN_LAYER];
-    const minX = view.centerX - view.width / 2 / view.worldSize;
-    const maxX = view.centerX + view.width / 2 / view.worldSize;
-    const minY = view.centerY - view.height / 2 / view.worldSize;
-    const maxY = view.centerY + view.height / 2 / view.worldSize;
     const selectedWay = this.selection.selected instanceof Way ? this.selection.selected : null;
     const vertexLayers = new Map<Node, number>();
 
+    for (const rel of this.graph.relations.values()) {
+      if (rel.tags.type === 'multipolygon') this.drawMultipolygon(rel, view, bucket);
+    }
+
     for (const way of this.graph.ways.values()) {
-      if (way.nodes.length === 0) continue;
-      let wx0 = Infinity, wy0 = Infinity, wx1 = -Infinity, wy1 = -Infinity;
-      for (const n of way.nodes) {
-        const [x, y] = this.project(n);
-        if (x < wx0) wx0 = x;
-        if (x > wx1) wx1 = x;
-        if (y < wy0) wy0 = y;
-        if (y > wy1) wy1 = y;
-      }
-      if (wx1 < minX || wx0 > maxX || wy1 < minY || wy0 > maxY) continue;
+      if (way.nodes.length === 0 || !this.visible(way.nodes, view)) continue;
       const layer = this.drawWay(way, view, bucket);
       for (const n of way.nodes) if (!vertexLayers.has(n)) vertexLayers.set(n, layer);
     }
 
     for (const node of this.graph.nodes.values()) {
-      const [x, y] = this.project(node);
-      if (x < minX || x > maxX || y < minY || y > maxY) continue;
+      if (!this.visible([node], view)) continue;
       const inWay = node.hasParentWays;
       if (inWay && !vertexLayers.has(node)) continue;
       const classes: string[] = [];
@@ -200,7 +218,10 @@ export class Renderer {
     const multis = way.findParentRelationsOfType('multipolygon', 'outer');
     let isArea = way.isArea();
     let baseTags = way.tags;
-    if (!way.hasInterestingTags() && multis.length > 0) {
+    // An untagged outer way is styled with its multipolygon's tags, as in Potlatch 3, but its fill is
+    // drawn once for the whole relation by drawMultipolygon.
+    const useRelationTags = !way.hasInterestingTags() && multis.length > 0;
+    if (useRelationTags) {
       baseTags = multis[0].tags;
       isArea = true;
     }
@@ -214,14 +235,9 @@ export class Renderer {
     const b = bucket(layer);
 
     const points = way.nodes.map(n => this.screen(n, view));
-    const inners: [number, number][][] = [];
-    for (const m of multis) for (const w of m.findMembersByRole('inner')) inners.push(w.nodes.map(n => this.screen(n, view)));
-    const isInner = way.findParentRelationsOfType('multipolygon', 'inner').length > 0;
-    const path = (withInners: boolean) => {
+    const path = () => {
       const p = new Path2D();
-      for (const ring of withInners ? [points, ...inners] : [points]) {
-        ring.forEach(([x, y], i) => (i === 0 ? p.moveTo(x, y) : p.lineTo(x, y)));
-      }
+      points.forEach(([x, y], i) => (i === 0 ? p.moveTo(x, y) : p.lineTo(x, y)));
       return p;
     };
     const push = (m: Map<number, Op[]>, sub: number, op: Op) => {
@@ -245,19 +261,19 @@ export class Renderer {
             ctx.lineCap = lineCap(s.str('linecap'));
             ctx.lineJoin = lineJoin(s.str('linejoin'));
             ctx.setLineDash(dashes);
-            ctx.stroke(path(dashes.length === 0));
+            ctx.stroke(path());
             ctx.restore();
             if (dashes.length > 0 && s.str('line_style')) this.lineDecoration(ctx, s, points);
           });
           drawn = true;
           if (s.interactive) maxwidth = Math.max(maxwidth, s.num('width'));
         }
-        if ((!isNaN(s.num('fill_color')) || s.str('fill_image')) && !isInner) {
+        if ((!isNaN(s.num('fill_color')) || s.str('fill_image')) && !useRelationTags) {
           push(b.fill, s.sublayer, ctx => {
             ctx.save();
             const img = s.str('fill_image') ? this.images.get(s.str('fill_image')!) : undefined;
             ctx.fillStyle = img && img.complete && img.naturalWidth ? ctx.createPattern(img, 'repeat')! : rgba(s.num('fill_color'), opacityOr1(s.num('fill_opacity')));
-            ctx.fill(path(true), 'evenodd');
+            ctx.fill(path(), 'evenodd');
             ctx.restore();
           });
           drawn = true;
@@ -271,7 +287,7 @@ export class Renderer {
             ctx.lineCap = lineCap(s.str('linecap'));
             ctx.lineJoin = lineJoin(s.str('linejoin'));
             ctx.setLineDash(dashes);
-            ctx.stroke(path(dashes.length === 0));
+            ctx.stroke(path());
             ctx.restore();
           });
           drawn = true;
@@ -297,6 +313,53 @@ export class Renderer {
     }
     if (drawn && interactive) b.wayHits.push({ entity: way, width: maxwidth, points });
     return layer;
+  }
+
+  /**
+   * Fill a multipolygon relation once, as polygons of closed outer rings with their holes. It is styled
+   * with the relation's tags and the :area class, matched as its first outer way so that the Potlatch 3
+   * stylesheets' way selectors apply. Strokes and labels stay with the member ways.
+   */
+  private drawMultipolygon(rel: Relation, view: View, bucket: (layer: number) => LayerBucket): void {
+    let polygons = this.rings.get(rel);
+    if (!polygons) {
+      polygons = multipolygonRings(rel);
+      this.rings.set(rel, polygons);
+    }
+    const visible = polygons.filter(p => this.visible(p.outer, view));
+    if (visible.length === 0) return;
+    const proxy = rel.findMembersByRole('outer')[0] ?? rel.findMembersByRole('')[0];
+    if (!proxy) return;
+    const { sl, tags } = this.styles(proxy, rel.tags, ['area'], view.zoom, true, this.areaStyleCache, rel);
+    let layer = sl.layerOverride();
+    if (isNaN(layer)) layer = tags.layer ? Math.min(Math.max(Number(tags.layer) || 0, MIN_LAYER), MAX_LAYER) : 0;
+    const b = bucket(layer);
+    const path = () => {
+      const p = new Path2D();
+      for (const poly of visible) {
+        for (const ring of [poly.outer, ...poly.inners]) {
+          ring.forEach((n, i) => {
+            const [x, y] = this.screen(n, view);
+            if (i === 0) p.moveTo(x, y);
+            else p.lineTo(x, y);
+          });
+          p.closePath();
+        }
+      }
+      return p;
+    };
+    for (const subpart of sl.subparts) {
+      const s = sl.shapeStyles[subpart];
+      if (!s || (isNaN(s.num('fill_color')) && !s.str('fill_image'))) continue;
+      if (!b.fill.has(s.sublayer)) b.fill.set(s.sublayer, []);
+      b.fill.get(s.sublayer)!.push(ctx => {
+        ctx.save();
+        const img = s.str('fill_image') ? this.images.get(s.str('fill_image')!) : undefined;
+        ctx.fillStyle = img && img.complete && img.naturalWidth ? ctx.createPattern(img, 'repeat')! : rgba(s.num('fill_color'), opacityOr1(s.num('fill_opacity')));
+        ctx.fill(path(), 'evenodd');
+        ctx.restore();
+      });
+    }
   }
 
   /** Add one node's drawing operations (icon, shape, label) to the layer buckets. */
