@@ -362,6 +362,17 @@ export class Renderer {
     }
   }
 
+  /** Whether the stylesheet fills multipolygon `rel` at `zoom`, styled from a loaded outer way as in drawMultipolygon. */
+  fillsArea(rel: Relation, zoom: number): boolean {
+    const proxy = rel.findMembersByRole('outer')[0] ?? rel.findMembersByRole('')[0];
+    if (!proxy || !this.ruleset) return false;
+    const { sl } = this.styles(proxy, rel.tags, ['area'], zoom, true, this.areaStyleCache, rel);
+    return sl.subparts.some(subpart => {
+      const s = sl.shapeStyles[subpart];
+      return !!s && (!isNaN(s.num('fill_color')) || !!s.str('fill_image'));
+    });
+  }
+
   /** Add one node's drawing operations (icon, shape, label) to the layer buckets. */
   private drawNode(node: Node, classes: string[], view: View, layer: number, bucket: (layer: number) => LayerBucket): void {
     const { sl, tags } = this.styles(node, node.tags, classes, view.zoom, !node.hasParentWays);

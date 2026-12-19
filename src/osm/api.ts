@@ -14,3 +14,10 @@ export async function fetchMap(bbox: BBox, apiUrl = API_URL): Promise<{ elements
   if (!response.ok) throw new Error(`OSM API ${response.status}: ${await response.text()}`);
   return response.json();
 }
+
+/** Fetch one entity as JSON: a node alone, or a way or relation with everything it needs to be drawn (`full`). */
+export async function fetchEntity(type: 'node' | 'way' | 'relation', id: number, apiUrl = API_URL): Promise<{ elements: never[] }> {
+  const response = await fetch(`${apiUrl}${type}/${id}${type === 'node' ? '' : '/full'}.json`);
+  if (!response.ok) throw new Error(`OSM API ${response.status}: ${await response.text()}`);
+  return response.json();
+}
