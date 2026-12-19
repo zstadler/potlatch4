@@ -1,0 +1,26 @@
+{
+  "name": "potlatch4",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "screenshot": "node scripts/screenshot.mjs",
+    "e2e": "node scripts/e2e.mjs",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "maplibre-gl": "^6.23.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^26.6.12",
+    "puppeteer-core": "^26.3.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

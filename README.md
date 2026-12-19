@@ -1,2 +1,30 @@
 # potlatch4
 Potlatch 4: a TypeScript web rewrite of the Potlatch 3 OpenStreetMap editor, with a Tauri desktop shell
+
+## Architecture
+
+- **Map engine: [MapLibre GL JS](https://maplibre.org/).** MapLibre owns the camera (pan and zoom) and draws the background. Raster imagery (TMS, Bing `{quadkey}`, WMS `{bbox-epsg-3857}`) and vector styles (any MapLibre style JSON, for example OpenFreeMap) are interchangeable backgrounds. See `src/map/backgrounds.ts`.
+- **OSM data rendering: Potlatch's own MapCSS.** `src/mapcss/` is a port of Potlatch 3's Halcyon style parser (selectors, cascade, subparts, `set`, `eval`), so the Potlatch 3 stylesheets in `public/stylesheets/` work unchanged. `src/render/renderer.ts` draws the data on a 2D canvas above the MapLibre canvas, in Potlatch 3's order (OSM layer, then fill, casing, stroke and names, each sorted by `z-index`).
+- **Zoom.** MapLibre zoom is defined for 512 px tiles and Potlatch zoom for 256 px tiles, so Potlatch zoom (used by MapCSS `|z` selectors and the `zoom` URL parameter) is MapLibre zoom + 1. Data loads from zoom 15, as in Potlatch 3.
+- **Desktop shell: [Tauri 2](https://tauri.app/)** in `src-tauri/`.
+
+## Development
+
+```sh
+npm install
+npm run dev          # http://localhost:1420
+npm test             # unit tests (MapCSS parser and cascade)
+npm run e2e          # headless Chrome: select, pan, zoom, deselect, offline fixture
+npm run screenshot   # headless Chrome screenshots into screenshots/
+npm run tauri dev    # desktop window
+npm run tauri build  # desktop build
+```
+
+URL parameters: `lat`, `lon`, `zoom` (Potlatch zoom), `bg` (background id), `style` (stylesheet name), `dim=1`, `select=way/123`, `fixture=<url of an OSM API JSON file>`.
+
+The headless scripts use Chrome at `/usr/bin/google-chrome` (override with `CHROME_PATH`) with SwiftShader for WebGL2, which MapLibre 6 requires.
+
+## Credits
+
+- Stylesheets, icons and the DejaVu-based label font setup come from [Potlatch 3](https://github.com/systemed/potlatch3) (WTFPL). Most POI icons are from the SJJB Map Icons (CC0). DejaVu fonts are under the Bitstream Vera / DejaVu licence.
+- `test/fixtures/jerusalem.json` is OpenStreetMap data, © OpenStreetMap contributors, ODbL.
