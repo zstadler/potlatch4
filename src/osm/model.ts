@@ -192,6 +192,33 @@ export class Graph {
     }
   }
 
+  /**
+   * Drop ways that lie entirely outside a box, with their nodes unless other ways use them, and POIs
+   * outside it (Potlatch 3 Connection.purgeOutside). Entities in `keep` stay. Relations are kept.
+   */
+  purgeOutside(west: number, south: number, east: number, north: number, keep: Set<Entity> = new Set()): void {
+    for (const w of [...this.ways.values()]) {
+      if (keep.has(w)) continue;
+      const lons = w.nodes.map(n => n.lon);
+      const lats = w.nodes.map(n => n.lat);
+      if (w.nodes.length > 0 && Math.max(...lons) >= west && Math.min(...lons) <= east && Math.max(...lats) >= south && Math.min(...lats) <= north) continue;
+      for (const n of w.nodes) {
+        n.parents.delete(w);
+        if (!n.hasParentWays && !keep.has(n)) this.removeNode(n);
+      }
+      this.ways.delete(w.id);
+    }
+    for (const n of [...this.nodes.values()]) {
+      if (n.hasParentWays || keep.has(n)) continue;
+      if (n.lon < west || n.lon > east || n.lat < south || n.lat > north) this.removeNode(n);
+    }
+  }
+
+  /** Remove a node from the graph. */
+  private removeNode(n: Node): void {
+    this.nodes.delete(n.id);
+  }
+
   /** Look up an entity by type and id. */
   entity(type: EntityType, id: number): Entity | undefined {
     if (type === 'node') return this.nodes.get(id);

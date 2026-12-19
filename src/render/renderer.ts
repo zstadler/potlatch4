@@ -98,6 +98,7 @@ export class Renderer {
   /** Forget cached projections and styles after the graph changed. */
   invalidate(): void {
     this.styleCache.clear();
+    this.projected.clear();
   }
 
   /** Start loading an icon or fill image referenced by the stylesheet. */

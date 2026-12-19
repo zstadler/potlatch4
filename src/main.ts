@@ -2,6 +2,7 @@ import { BACKGROUNDS } from './map/backgrounds';
 import { MapView } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
 import { fetchMap, type BBox } from './osm/api';
+import { Box, FetchSet } from './osm/fetchset';
 import { Entity, Graph } from './osm/model';
 import { Renderer } from './render/renderer';
 
@@ -17,6 +18,12 @@ const STYLESHEETS = [
 const MIN_DATA_ZOOM = 15;
 /** The OSM API refuses map calls over 0.25 square degrees. */
 const MAX_AREA = 0.25;
+/** Potlatch 3 fetches at most 3 boxes per move (Connection.MAX_BBOXES)... */
+const MAX_BBOXES = 3;
+/** ...each enlarged by 5% on every edge (XMLConnection.MARGIN)... */
+const MARGIN = 0.05;
+/** ...and drops data outside the view once more than 3000 ways are loaded (Connection.MAXWAYS). */
+const MAX_WAYS = 3000;
 
 const params = new URLSearchParams(location.search);
 const statusEl = document.getElementById('status')!;
@@ -33,7 +40,7 @@ const view = new MapView(document.getElementById('map')!, renderer, {
   lon: Number(params.get('lon') ?? 35.2165),
   zoom: Number(params.get('zoom') ?? 17)
 }, background);
-const loaded: BBox[] = [];
+let fetchSet = new FetchSet();
 let pending = 0;
 
 /** Show a status message. */
@@ -50,22 +57,34 @@ async function loadStylesheet(url: string): Promise<void> {
   view.redraw();
 }
 
-/** Whether `inner` lies within `outer`. */
-function contains(outer: BBox, inner: BBox): boolean {
-  return inner.west >= outer.west && inner.east <= outer.east && inner.south >= outer.south && inner.north <= outer.north;
-}
-
-/** Load OSM data for the visible area unless it is already loaded (Potlatch 3 Map.download). */
+/** Load OSM data for the parts of the visible area not yet downloaded (Potlatch 3 XMLConnection.loadBbox). */
 async function loadData(force = false): Promise<void> {
   if (view.zoom < MIN_DATA_ZOOM) { status(`Zoom in to ${MIN_DATA_ZOOM} to load data`); return; }
   const b = view.bounds();
-  if (!force && loaded.some(l => contains(l, b))) return;
-  if ((b.east - b.west) * (b.north - b.south) > MAX_AREA) { status('Area too large to load'); return; }
+  if (graph.ways.size > MAX_WAYS) {
+    const sel = renderer.selection.selected;
+    graph.purgeOutside(b.west, b.south, b.east, b.north, new Set(sel ? [sel] : []));
+    fetchSet = new FetchSet();
+    fetchSet.add(Box.fromBbox(b.west, b.south, b.east, b.north));
+    renderer.invalidate();
+    view.redraw();
+  }
+  const viewBox = Box.fromBbox(b.west, b.south, b.east, b.north);
+  const boxes = force ? [viewBox] : fetchSet.getBoxes(viewBox, MAX_BBOXES);
+  await Promise.all(boxes.map(box => loadBox(box)));
+}
+
+/** Fetch one box enlarged by MARGIN on each edge, and record it as downloaded. */
+async function loadBox(box: Box): Promise<void> {
+  const xmargin = (box.right - box.left) * MARGIN;
+  const ymargin = (box.top - box.bottom) * MARGIN;
+  const bbox: BBox = { west: box.left - xmargin, south: box.bottom - ymargin, east: box.right + xmargin, north: box.top + ymargin };
+  if ((bbox.east - bbox.west) * (bbox.north - bbox.south) > MAX_AREA) { status('Area too large to load'); return; }
   pending++;
   status('Loading data...');
   try {
-    graph.loadJSON(await fetchMap(b));
-    loaded.push(b);
+    graph.loadJSON(await fetchMap(bbox));
+    fetchSet.add(Box.fromBbox(bbox.west, bbox.south, bbox.east, bbox.north));
     renderer.invalidate();
     view.redraw();
     status(`${graph.ways.size} ways, ${graph.nodes.size} nodes loaded`);
