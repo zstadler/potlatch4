@@ -116,7 +116,7 @@ function viewBoxes(): BBox[] {
 }
 
 /** Load OSM data for the parts of the visible area not yet downloaded (Potlatch 3 XMLConnection.loadBbox). */
-async function loadData(force = false): Promise<void> {
+async function loadData(): Promise<void> {
   if (view.zoom < MIN_DATA_ZOOM) { dataStatus(); return; }
   const views = viewBoxes().map(b => Box.fromBbox(b.west, b.south, b.east, b.north));
   if (graph.ways.size > MAX_WAYS) {
@@ -133,7 +133,7 @@ async function loadData(force = false): Promise<void> {
     renderer.invalidate();
     view.redraw();
   }
-  const boxes = force ? views : views.flatMap(v => fetchSet.getBoxes(v, MAX_BBOXES));
+  const boxes = views.flatMap(v => fetchSet.getBoxes(v, MAX_BBOXES));
   if (boxes.length === 0) dataStatus();
   await Promise.all(boxes.map(box => loadBox(box)));
   await completeRelations();
@@ -316,7 +316,6 @@ styleSelect.onchange = () => loadStylesheet(styleSelect.value);
 dimBox.checked = params.get('dim') === '1';
 dimBox.onchange = () => view.setDimming(dimBox.checked);
 view.setDimming(dimBox.checked);
-document.getElementById('load')!.onclick = () => loadData(true);
 const fullscreenButton = document.getElementById('fullscreen')!;
 fullscreenButton.hidden = !document.fullscreenEnabled;
 fullscreenButton.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
