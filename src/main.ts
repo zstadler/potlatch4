@@ -252,7 +252,7 @@ const ready = (async () => {
     if (!hashView && nodes.length > 0) {
       const lons = nodes.map(n => n.lon);
       const lats = nodes.map(n => n.lat);
-      view.map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 50, maxZoom: 18 - ZOOM_OFFSET, duration: 0 });
+      view.map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 20, maxZoom: 20 - ZOOM_OFFSET, duration: 0 });
     } else {
       await loadData();
     }

@@ -136,7 +136,7 @@ try {
 
   ({ p, requests } = await open('?bg=none&way=1078556618'));
   s = await state(p);
-  check('way= selects the way and zooms to it, at most to 18', s.selected === 'way/1078556618' && s.zoom === 18 && s.hash.startsWith('#map=18/31.77'), `${s.selected} ${s.hash}`);
+  check('way= selects the way and zooms to fit it with a 20 px margin, as iD does', s.selected === 'way/1078556618' && /^#map=18\.86\/31\.77/.test(s.hash), `${s.selected} ${s.hash}`);
   await p.close();
 
   ({ p, requests } = await open('?bg=none&zoom=16&lat=31.6121&lon=35.5649'));
