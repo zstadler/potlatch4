@@ -227,8 +227,8 @@ export class Renderer {
     }
     const classes: string[] = [];
     if (isArea) classes.push('area');
-    if (this.selection.selected === way) classes.push('selected');
-    if (this.selection.hover === way) classes.push('hover');
+    if (this.selection.selected === way || this.isMemberOf(way, this.selection.selected)) classes.push('selected');
+    if (this.selection.hover === way || this.isMemberOf(way, this.selection.hover)) classes.push('hover');
     const { sl, tags } = this.styles(way, baseTags, classes, view.zoom);
     let layer = sl.layerOverride();
     if (isNaN(layer)) layer = tags.layer ? Math.min(Math.max(Number(tags.layer) || 0, MIN_LAYER), MAX_LAYER) : 0;
@@ -360,6 +360,17 @@ export class Renderer {
         ctx.restore();
       });
     }
+  }
+
+  /** Whether `way` is drawn as part of `entity`, a multipolygon relation selected or hovered as a whole. */
+  private isMemberOf(way: Way, entity: Entity | null): boolean {
+    return entity instanceof Relation && way.parents.has(entity);
+  }
+
+  /** What selecting `entity` selects: an untagged outer way stands for its multipolygon, whose tags style it. */
+  private selectable(entity: Entity): Entity {
+    if (!(entity instanceof Way) || entity.hasInterestingTags()) return entity;
+    return entity.findParentRelationsOfType('multipolygon', 'outer')[0] ?? entity;
   }
 
   /** Whether the stylesheet fills multipolygon `rel` at `zoom`, styled from a loaded outer way as in drawMultipolygon. */
@@ -610,11 +621,11 @@ export class Renderer {
       const r = h.width / 2;
       if (h.points.length === 1) {
         const [px, py] = h.points[0];
-        if (Math.abs(px - x) <= r && Math.abs(py - y) <= r) return h.entity;
+        if (Math.abs(px - x) <= r && Math.abs(py - y) <= r) return this.selectable(h.entity);
         continue;
       }
       for (let j = 1; j < h.points.length; j++) {
-        if (distToSegment(x, y, h.points[j - 1], h.points[j]) <= r) return h.entity;
+        if (distToSegment(x, y, h.points[j - 1], h.points[j]) <= r) return this.selectable(h.entity);
       }
     }
     return null;
