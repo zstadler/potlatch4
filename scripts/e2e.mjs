@@ -149,7 +149,7 @@ try {
   await p.evaluate(() => window.p4.view.map.setZoom(15));
   await settle(p);
   s = await state(p);
-  check('status asks to zoom in below 15, and shows counts when back in a downloaded area', zoomedOut.includes('Zoom in') && /loaded/.test(s.status) && requests.length === before16, `"${zoomedOut}" then "${s.status}"`);
+  check('status asks to zoom in below 15, and clears when back in a downloaded area', zoomedOut === 'Zoom in to download' && s.status === '' && requests.length === before16, `"${zoomedOut}" then "${s.status}"`);
   await p.close();
 } finally {
   await browser.close();
