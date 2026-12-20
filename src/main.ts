@@ -236,16 +236,28 @@ async function loadBox(box: Box): Promise<void> {
   dataStatus();
 }
 
-/** Show the selected entity's tags, under a link to the entity on openstreetmap.org. */
-function showInfo(entity: Entity | null): void {
+/**
+ * Show the selected entity's tags, under a link to the entity on openstreetmap.org. As in Potlatch 3, an outer way of
+ * a multipolygon shows the multipolygon's tags when it has none of its own, and a drop-down switches between them.
+ */
+function showInfo(entity: Entity | null, shown?: Entity): void {
   if (!entity) { infoEl.style.display = 'none'; return; }
+  const choices: Entity[] = entity instanceof Way ? [entity, ...entity.findParentRelationsOfType('multipolygon', 'outer')] : [entity];
+  const current = shown ?? (choices.length > 1 && !entity.hasInterestingTags() ? choices[1] : entity);
   const link = document.createElement('a');
-  link.href = `https://www.openstreetmap.org/${entity.type}/${entity.id}`;
+  link.href = `https://www.openstreetmap.org/${current.type}/${current.id}`;
   link.target = '_blank';
   link.rel = 'noopener';
-  link.textContent = `${entity.type} ${entity.id}`;
-  const lines = Object.entries(entity.tags).map(([k, v]) => `\n${k}=${v}`);
-  infoEl.replaceChildren(link, ...lines);
+  link.textContent = `${current.type} ${current.id}`;
+  const heading: (HTMLElement | string)[] = [link];
+  if (choices.length > 1) {
+    const picker = document.createElement('select');
+    choices.forEach((c, i) => picker.add(new Option(c === entity ? 'Way' : 'Multipolygon', String(i), false, c === current)));
+    picker.onchange = () => showInfo(entity, choices[Number(picker.value)]);
+    heading.unshift(picker, ' ');
+  }
+  const lines = Object.entries(current.tags).map(([k, v]) => `\n${k}=${v}`);
+  infoEl.replaceChildren(...heading, ...lines);
   infoEl.style.display = 'block';
 }
 

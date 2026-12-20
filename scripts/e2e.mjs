@@ -138,7 +138,7 @@ try {
       if (!w || w.hasInterestingTags()) continue;
       for (const n of w.nodes) {
         const q = view.map.project([n.lon, n.lat]);
-        if (q.x > 50 && q.y > 50 && q.x < v.width - 50 && q.y < v.height - 50 && renderer.hitTest(q.x, q.y) === graph.relations.get(9351124)) return { way: w.id, x: q.x, y: q.y };
+        if (q.x > 50 && q.y > 50 && q.x < v.width - 50 && q.y < v.height - 50 && renderer.hitTest(q.x, q.y) === w) return { way: w.id, x: q.x, y: q.y };
       }
     }
     return null;
@@ -147,7 +147,11 @@ try {
   if (edge) await p.mouse.click(mapBox2.x + edge.x, mapBox2.y + edge.y);
   await new Promise(r => setTimeout(r, 300));
   s = await state(p);
-  check('clicking an untagged outer way selects its multipolygon', !!edge && s.selected === 'relation/9351124', `${edge ? `way ${edge.way}` : 'no untagged outer way on screen'} -> ${s.selected}`);
+  const panel = await p.evaluate(() => ({ picker: document.querySelector('#info select')?.selectedOptions[0]?.text, link: document.querySelector('#info a')?.textContent, water: document.getElementById('info').textContent.includes('natural=water') }));
+  check('clicking an untagged outer way selects the way, and the tag panel shows its multipolygon, as in Potlatch 3', !!edge && s.selected === `way/${edge.way}` && panel.picker === 'Multipolygon' && panel.link === 'relation 9351124' && panel.water, `${edge ? `way ${edge.way}` : 'no untagged outer way on screen'} -> ${s.selected} ${JSON.stringify(panel)}`);
+  await p.select('#info select', '0');
+  const wayPanel = await p.evaluate(() => ({ link: document.querySelector('#info a')?.textContent, water: document.getElementById('info').textContent.includes('natural=water') }));
+  check('the tag panel drop-down switches to the way', !!edge && wayPanel.link === `way ${edge.way}` && !wayPanel.water, JSON.stringify(wayPanel));
   const inside = await p.evaluate(() => window.p4.renderer.hitTest(window.p4.view.view().width / 2, window.p4.view.view().height / 2));
   await p.mouse.click(mapBox2.x + mapBox2.width / 2, mapBox2.y + mapBox2.height / 2);
   await new Promise(r => setTimeout(r, 300));
