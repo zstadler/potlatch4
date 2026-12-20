@@ -33,6 +33,18 @@ describe('imagery index', () => {
     expect(esri.attribution).toBe('<a href="https://wiki.openstreetmap.org/wiki/Esri">Terms &#38; Feedback</a>');
   });
 
+  it('leaves out overlays and attribution links that are not http(s)', () => {
+    const tile = { type: 'tms', url: 'https://example.com/{zoom}/{x}/{y}.png' };
+    const parsed = parseIndex([
+      { ...tile, id: 'overlay', name: 'Overlay', overlay: true },
+      { ...tile, id: 'script', name: 'Script', attribution: { text: 'Credit', url: 'javascript:alert(1)' } },
+      { ...tile, id: 'web', name: 'Web', attribution: { text: 'Credit', url: 'HTTP://example.com/' } }
+    ]);
+    expect(parsed.map(b => b.id)).toEqual(['script', 'web']);
+    expect(parsed[0].attribution).toBe('Credit');
+    expect(parsed[1].attribution).toBe('<a href="HTTP://example.com/">Credit</a>');
+  });
+
   it('offers None first, then built-in and default worldwide sources by name, as Potlatch 3 does', () => {
     const list = ids(jerusalem);
     expect(list[0]).toBe('none');

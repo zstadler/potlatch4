@@ -53,22 +53,25 @@ interface IndexEntry {
   type: string;
   url: string;
   default?: boolean;
+  overlay?: boolean;
   attribution?: { text?: string; url?: string };
   extent?: { min_zoom?: number; max_zoom?: number; polygon?: number[][][]; bbox?: Background['bbox'] };
 }
 
 /**
  * Backgrounds from the editor-layer-index. Potlatch 3 skips WMS; WMS endpoints and WMTS are skipped too, as their
- * URLs are not tile templates. Entries that duplicate a built-in background are left out.
+ * URLs are not tile templates. Entries that duplicate a built-in background are left out, and so are overlays,
+ * which cannot yet be shown on top of a background. Attribution links are kept only for http(s) addresses, so that
+ * an index entry cannot run a script on the page.
  */
 export function parseIndex(entries: IndexEntry[]): Background[] {
   const escape = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
-  return entries.filter(e => (e.type === 'tms' || e.type === 'bing') && !INDEX_IDS[e.id]).map(e => {
+  return entries.filter(e => (e.type === 'tms' || e.type === 'bing') && !INDEX_IDS[e.id] && !e.overlay).map(e => {
     const text = e.attribution?.text ? escape(e.attribution.text) : undefined;
     return {
       id: e.id, name: e.name, type: e.type as 'tms', url: e.url,
       minZoom: e.extent?.min_zoom, maxZoom: e.extent?.max_zoom,
-      attribution: text && e.attribution?.url ? `<a href="${escape(e.attribution.url)}">${text}</a>` : text,
+      attribution: text && /^https?:\/\//i.test(e.attribution?.url ?? '') ? `<a href="${escape(e.attribution!.url!)}">${text}</a>` : text,
       polygons: e.extent?.polygon, bbox: e.extent?.bbox, default: e.default ?? false
     };
   });
