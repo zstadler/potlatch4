@@ -13,6 +13,12 @@ export interface Background {
   minZoom?: number;
   maxZoom?: number;
   attribution?: string;
+  /** Coverage outlines from the imagery index, each a ring of [lon, lat]. */
+  polygons?: number[][][];
+  /** Coverage box from the imagery index. */
+  bbox?: { min_lon: number; max_lon: number; min_lat: number; max_lat: number };
+  /** Whether the imagery index lists a worldwide source as a default. */
+  default?: boolean;
 }
 
 /** Built-in backgrounds. The full imagery index can be added from the editor-layer-index at runtime. */
@@ -31,8 +37,74 @@ export const BACKGROUNDS: Background[] = [
   { id: 'ofm-liberty', name: 'OpenFreeMap Liberty (vector)', type: 'vector', url: 'https://tiles.openfreemap.org/styles/liberty' },
   { id: 'ofm-bright', name: 'OpenFreeMap Bright (vector)', type: 'vector', url: 'https://tiles.openfreemap.org/styles/bright' },
   { id: 'ofm-positron', name: 'OpenFreeMap Positron (vector)', type: 'vector', url: 'https://tiles.openfreemap.org/styles/positron' },
-  { id: 'maplibre-demo', name: 'MapLibre demo tiles (vector)', type: 'vector', url: 'https://demotiles.maplibre.org/style.json' }
+  { id: 'maplibre-demo', name: 'MapLibre demo tiles (vector)', type: 'vector', url: 'https://demotiles.maplibre.org/style.json' },
+  { id: 'mapeak-hike', name: 'Mapeak Hike (vector)', type: 'vector', url: 'https://mapeak.com/styles/mapeak-hike.json' }
 ];
+
+/** The editor-layer-index, which Potlatch 3 loads at startup (Imagery.INDEX_URL). */
+export const INDEX_URL = 'https://osmlab.github.io/editor-layer-index/imagery.json';
+/** Imagery index ids (also used by iD) of the built-in backgrounds. */
+export const INDEX_IDS: Record<string, string> = { MAPNIK: 'osm', Bing: 'bing' };
+
+/** An entry of the editor-layer-index. */
+interface IndexEntry {
+  id: string;
+  name: string;
+  type: string;
+  url: string;
+  default?: boolean;
+  overlay?: boolean;
+  attribution?: { text?: string; url?: string };
+  extent?: { min_zoom?: number; max_zoom?: number; polygon?: number[][][]; bbox?: Background['bbox'] };
+}
+
+/**
+ * Backgrounds from the editor-layer-index. Potlatch 3 skips WMS; WMS endpoints and WMTS are skipped too, as their
+ * URLs are not tile templates. Entries that duplicate a built-in background are left out, and so are overlays,
+ * which cannot yet be shown on top of a background. Attribution links are kept only for http(s) addresses, so that
+ * an index entry cannot run a script on the page.
+ */
+export function parseIndex(entries: IndexEntry[]): Background[] {
+  const escape = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+  return entries.filter(e => (e.type === 'tms' || e.type === 'bing') && !INDEX_IDS[e.id] && !e.overlay).map(e => {
+    const text = e.attribution?.text ? escape(e.attribution.text) : undefined;
+    return {
+      id: e.id, name: e.name, type: e.type as 'tms', url: e.url,
+      minZoom: e.extent?.min_zoom, maxZoom: e.extent?.max_zoom,
+      attribution: text && /^https?:\/\//i.test(e.attribution?.url ?? '') ? `<a href="${escape(e.attribution!.url!)}">${text}</a>` : text,
+      polygons: e.extent?.polygon, bbox: e.extent?.bbox, default: e.default ?? false
+    };
+  });
+}
+
+/** Whether lon/lat is inside a ring of [lon, lat] (even-odd rule). */
+export function pointInPolygon(lon: number, lat: number, ring: number[][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Backgrounds to offer for a view, as Potlatch 3's Imagery.getAvailableImagery: sources whose outline contains the
+ * view centre or whose box overlaps the view, and worldwide sources that are defaults or built in. Sources that need
+ * a Mapbox or Thunderforest key are offered only once the key is set. `current` is always offered. None comes first,
+ * the rest by name.
+ */
+export function availableBackgrounds(all: Background[], view: { lon: number; lat: number; west: number; south: number; east: number; north: number }, current?: Background): Background[] {
+  return all.filter(bg => {
+    if (bg === current || bg.type === 'none' || bg.type === 'vector') return true;
+    const keyName = apiKeyName(bg.url);
+    const needsKey = !!keyName && bg.url.includes('{apikey}');
+    if (needsKey && !getApiKey(keyName)) return false;
+    if (bg.polygons) return bg.polygons.some(ring => pointInPolygon(view.lon, view.lat, ring));
+    if (bg.bbox) return view.west < bg.bbox.max_lon && view.east > bg.bbox.min_lon && view.south < bg.bbox.max_lat && view.north > bg.bbox.min_lat;
+    return needsKey || (bg.default ?? true);
+  }).sort((a, b) => (a.type === 'none' ? -1 : b.type === 'none' ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
 
 const KEY_STORE = 'potlatch4.apikeys';
 
@@ -43,10 +115,20 @@ export function apiKeyName(url: string): string | null {
   return null;
 }
 
-/** Read a stored API key. */
-export function getApiKey(name: string): string {
+/** A key built in from the repository secret MAPBOX_TOKEN, used until the user sets their own. */
+export function defaultApiKey(name: string): string {
+  return (name === 'mapbox_apikey' && import.meta.env.VITE_MAPBOX_TOKEN) || '';
+}
+
+/** Read the API key the user stored. */
+export function storedApiKey(name: string): string {
   const keys = JSON.parse(localStorage.getItem(KEY_STORE) || '{}') as Record<string, string>;
   return keys[name] || '';
+}
+
+/** Read the API key the user stored, or the built-in one. */
+export function getApiKey(name: string): string {
+  return storedApiKey(name) || defaultApiKey(name);
 }
 
 /** Store an API key. */

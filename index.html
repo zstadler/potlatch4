@@ -14,10 +14,17 @@
     <label>Style <select id="stylesheet"></select></label>
     <label><input type="checkbox" id="dim"> Dim</label>
     <button id="load">Load data</button>
+    <button id="fullscreen" title="Full screen">Full screen</button>
+    <button id="options">Options</button>
     <span id="status"></span>
   </div>
   <div id="map"></div>
   <div id="info"></div>
+  <div id="options-panel" hidden>
+    <label>Mapbox API key <input id="mapbox-key" type="text" autocomplete="off" spellcheck="false"></label>
+    <label>Thunderforest API key <input id="thunderforest-key" type="text" autocomplete="off" spellcheck="false"></label>
+    <p>Mapbox and Thunderforest backgrounds are listed once their key is set.</p>
+  </div>
   <script type="module" src="./src/main.ts"></script>
 </body>
 </html>

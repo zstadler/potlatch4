@@ -23,7 +23,7 @@ npm run tauri dev    # desktop window
 npm run tauri build  # desktop build
 ```
 
-URL parameters: `lat`, `lon`, `zoom` (Potlatch zoom), `bg` (background id), `style` (stylesheet name), `dim=1`, `select=way/123`, `fixture=<url of an OSM API JSON file>`. As in iD, `node=`, `way=` or `relation=` downloads that object, zooms to it and selects it, and the address keeps the view as `#map=zoom/lat/lon`, which also sets the view when given.
+URL parameters: `lat`, `lon`, `zoom` (Potlatch zoom), `bg` (background id), `style` (stylesheet name), `dim=1`, `select=way/123`, `fixture=<url of an OSM API JSON file>`. iD's `id=r123,w456` (or `id=relation/123`) and openstreetmap.org's `node=`, `way=` or `relation=` download those objects, zoom to them and select the first. As in iD, the address keeps the background, selection and view as `#background=none&id=r123&map=zoom/lat/lon`, which also sets them when given; `background=` accepts iD's `MAPNIK` and `Bing` too.
 
 The headless scripts use Chrome at `/usr/bin/google-chrome` (override with `CHROME_PATH`) with SwiftShader for WebGL2, which MapLibre 6 requires.
 

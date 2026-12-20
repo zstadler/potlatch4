@@ -12,6 +12,8 @@ setWorkerUrl(workerUrl);
  * MapLibre zoom + 1. MapCSS |z selectors use Potlatch zoom.
  */
 export const ZOOM_OFFSET = 1;
+/** Shift+arrow keys pan by half the screen in these directions. */
+const HALF_PAN: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
 /** The map: MapLibre draws the background (raster or vector) and owns the camera; OSM data is drawn on an overlay canvas. */
 export class MapView {
@@ -60,6 +62,13 @@ export class MapView {
         this.renderer.selection.hover = hit;
         this.redraw();
       }
+    });
+    this.map.getCanvasContainer().addEventListener('keydown', e => {
+      const dir = HALF_PAN[e.key];
+      if (!dir || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      const c = this.map.getContainer();
+      this.map.panBy([dir[0] * c.clientWidth / 2, dir[1] * c.clientHeight / 2]);
     });
     this.map.on('click', e => {
       const hit = this.renderer.hitTest(e.point.x, e.point.y);

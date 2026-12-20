@@ -1,10 +1,14 @@
 html, body { margin: 0; height: 100%; font-family: sans-serif; font-size: 13px; }
 body { display: flex; flex-direction: column; }
-#toolbar { display: flex; gap: 12px; align-items: center; padding: 4px 8px; background: #eee; border-bottom: 1px solid #ccc; }
+#toolbar { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 4px 8px; background: #eee; border-bottom: 1px solid #ccc; }
 #toolbar .title { font-weight: bold; }
+#toolbar select { max-width: 60vw; }
 #map { position: relative; flex: 1; }
 #map canvas.p4-overlay { position: absolute; top: 0; left: 0; pointer-events: none; }
-#info { position: absolute; right: 8px; bottom: 24px; max-width: 320px; max-height: 50%; overflow: auto; background: rgba(255, 255, 255, 0.9); border: 1px solid #aaa; padding: 6px; display: none; white-space: pre-wrap; font-family: monospace; font-size: 12px; }
+#info { position: absolute; right: 8px; bottom: 24px; max-width: 320px; max-height: 50%; overflow: auto; background: rgba(255, 255, 255, 0.9); border: 1px solid #aaa; padding: 6px; display: none; white-space: pre-wrap; font-family: 'DejaVu', sans-serif; font-size: 12px; }
+#options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }
+#options-panel label { display: flex; flex-direction: column; margin-bottom: 6px; }
+#options-panel p { margin: 0; }
 @font-face { font-family: 'DejaVu'; src: url('/fonts/DejaVuSans.ttf'); font-weight: normal; font-style: normal; }
 @font-face { font-family: 'DejaVu'; src: url('/fonts/DejaVuSans-Bold.ttf'); font-weight: bold; font-style: normal; }
 @font-face { font-family: 'DejaVu'; src: url('/fonts/DejaVuSans-Oblique.ttf'); font-weight: normal; font-style: italic; }

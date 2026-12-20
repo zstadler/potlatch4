@@ -1,6 +1,7 @@
 /**
  * Answer the page's OSM API requests from recorded responses in test/fixtures, so that browser tests need no
- * network. Map calls get the recording for the area they ask for; everything else outside localhost fails.
+ * network. Map calls get the recording for the area they ask for, the imagery index comes from a short copy, and
+ * everything else outside localhost fails.
  */
 import { readFileSync } from 'node:fs';
 
@@ -18,6 +19,9 @@ export async function mockApi(page) {
   page.on('request', request => {
     const url = new URL(request.url());
     if (url.hostname === 'localhost' || !url.protocol.startsWith('http')) return request.continue();
+    if (url.hostname === 'osmlab.github.io') {
+      return request.respond({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: fixture('imagery-index') });
+    }
     const path = url.pathname.replace(/^\/api\/0\.6\//, '');
     requests.push(path + url.search);
     let name = ENTITIES[path];

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { loadNestedCSS, RuleSet } from '../src/mapcss/ruleset';
 import { Graph } from '../src/osm/model';
 import { multipolygonRings } from '../src/osm/multipolygon';
-import { Renderer } from '../src/render/renderer';
+import { mercator, Renderer } from '../src/render/renderer';
 
 /** Read a recorded OSM API response from test/fixtures. */
 function fixture(name: string): { elements: never[] } {
@@ -50,5 +50,20 @@ describe('Dead Sea, a lake relation larger than the view (recorded data)', () =>
     expect(multipolygonRings(rel)).toHaveLength(1);
     g.purgeOutside([{ west: 35.56, south: 31.61, east: 35.57, north: 31.62 }]);
     expect(multipolygonRings(rel)).toEqual([]);
+  });
+
+  it('writes its name once at zoom 10, not once per member way', async () => {
+    const g = new Graph();
+    g.loadJSON(fixture('deadsea-relation-9351124'));
+    const r = await renderer(g);
+    const written: string[] = [];
+    const ctx = new Proxy({}, {
+      get: (_, k) => (k === 'fillText' ? (text: string) => written.push(text) : k === 'measureText' ? () => ({ width: 10 }) : () => {}),
+      set: () => true
+    }) as unknown as CanvasRenderingContext2D;
+    (globalThis as Record<string, unknown>).Path2D ??= class { constructor() { return new Proxy(this, { get: () => () => {} }); } };
+    const [centerX, centerY] = mercator(35.5, 31.5);
+    r.draw(ctx, { width: 1000, height: 800, centerX, centerY, worldSize: 512 * 2 ** 9, zoom: 10 });
+    expect(written.filter(t => t === g.relations.get(9351124)!.tags.name)).toHaveLength(1);
   });
 });

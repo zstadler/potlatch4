@@ -1,0 +1,96 @@
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { availableBackgrounds, BACKGROUNDS, getApiKey, parseIndex, pointInPolygon, rasterTiles, setApiKey } from '../src/map/backgrounds';
+
+/** Entries copied from the editor-layer-index. */
+const index = JSON.parse(readFileSync(new URL('fixtures/imagery-index.json', import.meta.url), 'utf8'));
+const store = new Map<string, string>();
+(globalThis as unknown as { localStorage: unknown }).localStorage = {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => store.set(k, v)
+};
+/** Views around Jerusalem and Cotonou, which the imagico.de Cotonou entry covers. */
+const jerusalem = { lon: 35.2165, lat: 31.777, west: 35.2, south: 31.77, east: 35.23, north: 31.78 };
+const cotonou = { lon: 2.4, lat: 6.4, west: 2.39, south: 6.39, east: 2.41, north: 6.41 };
+const ids = (view: typeof jerusalem) => availableBackgrounds([...BACKGROUNDS, ...parseIndex(index)], view).map(b => b.id);
+
+describe('imagery index', () => {
+  beforeEach(() => store.clear());
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('skips WMS, WMTS and the entries that are built in', () => {
+    const parsed = parseIndex(index).map(b => b.id);
+    expect(parsed).not.toContain('EOXAT2024CLOUDLESS');
+    expect(parsed).not.toContain('Bern-AmtlicheVermessung');
+    expect(parsed).not.toContain('Bing');
+    expect(parsed).not.toContain('MAPNIK');
+    expect(parsed).toContain('OpenTopoMap');
+  });
+
+  it('keeps zoom limits and attribution', () => {
+    const esri = parseIndex(index).find(b => b.id === 'EsriWorldImagery')!;
+    expect(esri.maxZoom).toBe(22);
+    expect(esri.attribution).toBe('<a href="https://wiki.openstreetmap.org/wiki/Esri">Terms &#38; Feedback</a>');
+  });
+
+  it('leaves out overlays and attribution links that are not http(s)', () => {
+    const tile = { type: 'tms', url: 'https://example.com/{zoom}/{x}/{y}.png' };
+    const parsed = parseIndex([
+      { ...tile, id: 'overlay', name: 'Overlay', overlay: true },
+      { ...tile, id: 'script', name: 'Script', attribution: { text: 'Credit', url: 'javascript:alert(1)' } },
+      { ...tile, id: 'web', name: 'Web', attribution: { text: 'Credit', url: 'HTTP://example.com/' } }
+    ]);
+    expect(parsed.map(b => b.id)).toEqual(['script', 'web']);
+    expect(parsed[0].attribution).toBe('Credit');
+    expect(parsed[1].attribution).toBe('<a href="HTTP://example.com/">Credit</a>');
+  });
+
+  it('offers None first, then built-in and default worldwide sources by name, as Potlatch 3 does', () => {
+    const list = ids(jerusalem);
+    expect(list[0]).toBe('none');
+    expect(list).toContain('bing');
+    expect(list).toContain('osm');
+    expect(list).toContain('EsriWorldImagery');
+    expect(list).toContain('ofm-liberty');
+    expect(list).not.toContain('OpenTopoMap');
+    const names = availableBackgrounds([...BACKGROUNDS, ...parseIndex(index)], jerusalem).slice(1).map(b => b.name);
+    expect(names).toEqual([...names].sort());
+  });
+
+  it('offers local imagery only where its outline covers the view centre', () => {
+    const cotonouId = 'osmim-imagicode-S2A_R022_N06_20151221T103009';
+    expect(ids(cotonou)).toContain(cotonouId);
+    expect(ids(jerusalem)).not.toContain(cotonouId);
+    const ring = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
+    expect(pointInPolygon(5, 5, ring)).toBe(true);
+    expect(pointInPolygon(15, 5, ring)).toBe(false);
+  });
+
+  it('offers Mapbox and Thunderforest only once their key is set', () => {
+    expect(ids(jerusalem)).not.toContain('Mapbox');
+    expect(ids(jerusalem)).not.toContain('tf-cycle');
+    setApiKey('mapbox_apikey', 'pk.test');
+    expect(ids(jerusalem)).toContain('Mapbox');
+    expect(ids(jerusalem)).not.toContain('tf-cycle');
+    setApiKey('thunderforest_apikey', 'tf-test');
+    expect(ids(jerusalem)).toContain('tf-cycle');
+    const tf = parseIndex(index).find(b => b.id === 'tf-cycle')!;
+    expect(rasterTiles(tf, 'tf-test').tiles[0]).toBe('https://a.tile.thunderforest.com/cycle/{z}/{x}/{y}.png?apikey=tf-test');
+  });
+
+  it('uses the built-in Mapbox token until the user sets a key', () => {
+    vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.builtin');
+    expect(ids(jerusalem)).toContain('Mapbox');
+    expect(getApiKey('mapbox_apikey')).toBe('pk.builtin');
+    expect(getApiKey('thunderforest_apikey')).toBe('');
+    setApiKey('mapbox_apikey', 'pk.user');
+    expect(getApiKey('mapbox_apikey')).toBe('pk.user');
+    setApiKey('mapbox_apikey', '');
+    expect(getApiKey('mapbox_apikey')).toBe('pk.builtin');
+  });
+
+  it('always offers the current background', () => {
+    const topo = parseIndex(index).find(b => b.id === 'OpenTopoMap')!;
+    expect(availableBackgrounds([...BACKGROUNDS, topo], jerusalem, topo)).toContain(topo);
+  });
+});
