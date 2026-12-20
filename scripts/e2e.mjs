@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+/**
+ * End-to-end check of milestone 1 interactions in headless Chrome, with real mouse events:
+ * select a way by clicking it, pan by dragging, zoom with the wheel, and deselect by clicking empty map.
+ * Then opens objects from the address as iD does, and checks that a lake larger than the view is filled.
+ * Uses offline fixtures and recorded OSM API responses, so it needs no network. Exits non-zero on failure.
+ */
+import { mkdirSync } from 'node:fs';
+import puppeteer from 'puppeteer-core';
+import { createServer } from 'vite';
+import { mockApi } from './mock-api.mjs';
+
+const server = await createServer({ server: { port: 1422, strictPort: true }, logLevel: 'warn' });
+await server.listen();
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome',
+  headless: true,
+  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox', '--window-size=1280,800']
+});
+mkdirSync('screenshots', { recursive: true });
+const results = [];
+
+/** Record a check result. */
+function check(name, ok, detail = '') {
+  results.push({ name, ok });
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
+}
+
+try {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 800 });
+  await page.goto('http://localhost:1422/?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
+  await page.waitForFunction(() => window.p4);
+  await page.evaluate(() => window.p4.ready());
+  const mapBox = await (await page.$('#map')).boundingBox();
+
+  const target = await page.evaluate(() => {
+    const { graph, renderer, view } = window.p4;
+    const v = view.view();
+    for (const w of graph.ways.values()) {
+      if (w.tags.highway !== 'residential' || w.nodes.length < 2) continue;
+      for (let i = 1; i < w.nodes.length; i++) {
+        const p = view.map.project([(w.nodes[i - 1].lon + w.nodes[i].lon) / 2, (w.nodes[i - 1].lat + w.nodes[i].lat) / 2]);
+        if (p.x > 50 && p.y > 50 && p.x < v.width - 50 && p.y < v.height - 50 && renderer.hitTest(p.x, p.y) === w) return { id: w.id, x: p.x, y: p.y };
+      }
+    }
+    return null;
+  });
+  const loaded = await page.evaluate(() => `${window.p4.graph.ways.size} ways, ${window.p4.renderer.hits.length} hit zones, status "${document.getElementById('status').textContent}"`);
+  check('found a residential way on screen', !!target, target ? `way ${target.id}` : loaded);
+  if (target) {
+    await page.mouse.click(mapBox.x + target.x, mapBox.y + target.y);
+    await new Promise(r => setTimeout(r, 300));
+    const selected = await page.evaluate(() => window.p4.renderer.selection.selected?.id ?? null);
+    check('click selects the way', selected === target.id, `selected ${selected}`);
+    const info = await page.$eval('#info', el => getComputedStyle(el).display !== 'none' && el.textContent.includes('highway=residential'));
+    check('tag panel shows the way', info);
+    await page.screenshot({ path: 'screenshots/e2e-selected.png' });
+  }
+
+  const before = await page.evaluate(() => window.p4.view.map.getCenter().toArray());
+  await page.mouse.move(mapBox.x + 640, mapBox.y + 400);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(mapBox.x + 640 - i * 20, mapBox.y + 400 - i * 10);
+  await page.mouse.up();
+  await new Promise(r => setTimeout(r, 1000));
+  const after = await page.evaluate(() => window.p4.view.map.getCenter().toArray());
+  check('drag pans the map', after[0] > before[0] && after[1] < before[1], `${before.map(n => n.toFixed(5))} -> ${after.map(n => n.toFixed(5))}`);
+
+  const z0 = await page.evaluate(() => window.p4.view.map.getZoom());
+  await page.mouse.move(mapBox.x + 640, mapBox.y + 400);
+  for (let i = 0; i < 5; i++) await page.mouse.wheel({ deltaY: 120 });
+  await new Promise(r => setTimeout(r, 1500));
+  const z1 = await page.evaluate(() => window.p4.view.map.getZoom());
+  check('wheel zooms out', z1 < z0, `${z0.toFixed(2)} -> ${z1.toFixed(2)}`);
+
+  const empty = await page.evaluate(() => {
+    const { renderer, view } = window.p4;
+    const v = view.view();
+    for (let y = 60; y < v.height - 60; y += 15) for (let x = 60; x < v.width - 60; x += 15) if (!renderer.hitTest(x, y)) return { x, y };
+    return null;
+  });
+  if (empty) {
+    await page.mouse.click(mapBox.x + empty.x, mapBox.y + empty.y);
+    await new Promise(r => setTimeout(r, 300));
+  }
+  const cleared = await page.evaluate(() => window.p4.renderer.selection.selected === null);
+  check('click on empty map deselects', !!empty && cleared);
+  await page.screenshot({ path: 'screenshots/e2e-final.png' });
+
+  /** Open `query` with recorded API data and wait until downloads have finished. */
+  const open = async query => {
+    const p = await browser.newPage();
+    await p.setViewport({ width: 1280, height: 800 });
+    const requests = await mockApi(p);
+    await p.goto(`http://localhost:1422/${query}`);
+    await p.waitForFunction(() => window.p4);
+    await p.evaluate(() => window.p4.ready());
+    await settle(p);
+    return { p, requests };
+  };
+  /** Wait for downloads started by map moves. */
+  const settle = async p => {
+    await new Promise(r => setTimeout(r, 700));
+    await p.evaluate(() => window.p4.ready());
+  };
+  /** The page's state: address, zoom, centre, selection, status, and whether the Dead Sea is filled at the view centre. */
+  const state = p => p.evaluate(() => {
+    const { view, renderer, graph } = window.p4;
+    const sel = renderer.selection.selected;
+    const rel = graph.relations.get(9351124);
+    const canvas = view.canvas;
+    const [r, g, b, a] = canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data;
+    const c = view.map.getCenter();
+    return {
+      hash: location.hash, zoom: view.zoom, lat: c.lat, lon: c.lng, selected: sel ? `${sel.type}/${sel.id}` : null,
+      status: document.getElementById('status').textContent,
+      lakeRings: rel ? (renderer.rings.get(rel) ?? []).length : 0, centreBlue: a > 0 && b > r && b > g
+    };
+  });
+
+  let { p, requests } = await open('?bg=none&relation=9351124');
+  let s = await state(p);
+  check('relation= selects the relation', s.selected === 'relation/9351124', s.selected);
+  check('relation= zooms to it and writes #map= with 4 decimals', /^#map=10(\.\d+)?\/31\.5\d{3}\/35\.4\d{3}$/.test(s.hash), s.hash);
+  check('relation= downloads it whole and fills it', requests.includes('relation/9351124/full.json') && s.lakeRings === 1 && s.centreBlue, `${requests.join(', ')}; rings ${s.lakeRings}`);
+  await p.screenshot({ path: 'screenshots/e2e-relation.png' });
+  await p.close();
+
+  ({ p, requests } = await open('?bg=none&node=802929214#map=18/31.612140/35.564859'));
+  s = await state(p);
+  check('#map= sets the view and stays as given', s.zoom === 18 && Math.abs(s.lat - 31.61214) < 1e-6 && Math.abs(s.lon - 35.564859) < 1e-6 && s.hash === '#map=18/31.612140/35.564859', s.hash);
+  check('node= selects the node', s.selected === 'node/802929214', s.selected);
+  check('an incomplete filled lake in view is downloaded whole', requests.filter(r => r === 'relation/9351124/full.json').length === 1 && s.lakeRings === 1, requests.join(', '));
+  await p.close();
+
+  ({ p, requests } = await open('?bg=none&way=1078556618'));
+  s = await state(p);
+  check('way= selects the way and zooms to it, at most to 18', s.selected === 'way/1078556618' && s.zoom === 18 && s.hash.startsWith('#map=18/31.77'), `${s.selected} ${s.hash}`);
+  await p.close();
+
+  ({ p, requests } = await open('?bg=none&zoom=16&lat=31.6121&lon=35.5649'));
+  s = await state(p);
+  check('panning onto the lake fills it after one whole download', requests.filter(r => r === 'relation/9351124/full.json').length === 1 && s.lakeRings === 1, `rings ${s.lakeRings}`);
+  await p.evaluate(() => window.p4.view.map.setZoom(13));
+  await settle(p);
+  const zoomedOut = (await state(p)).status;
+  const before16 = requests.length;
+  await p.evaluate(() => window.p4.view.map.setZoom(15));
+  await settle(p);
+  s = await state(p);
+  check('status asks to zoom in below 15, and shows counts when back in a downloaded area', zoomedOut.includes('Zoom in') && /loaded/.test(s.status) && requests.length === before16, `"${zoomedOut}" then "${s.status}"`);
+  await p.close();
+} finally {
+  await browser.close();
+  await server.close();
+}
+const failed = results.filter(r => !r.ok).length;
+console.log(`${results.length - failed}/${results.length} checks passed`);
+process.exit(failed ? 1 : 0);
