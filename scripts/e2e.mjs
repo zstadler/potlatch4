@@ -57,6 +57,8 @@ try {
     check('the address follows the selection as id=', hash.startsWith(`#background=none&id=w${target.id}&map=`), hash);
     const info = await page.$eval('#info', el => getComputedStyle(el).display !== 'none' && el.textContent.includes('highway=residential'));
     check('tag panel shows the way', info);
+    const link = await page.$eval('#info a', el => `${el.textContent} ${el.href}`);
+    check('tag panel heads with a link to the way on openstreetmap.org, without its version', link === `way ${target.id} https://www.openstreetmap.org/way/${target.id}`, link);
     await page.screenshot({ path: 'screenshots/e2e-selected.png' });
   }
 

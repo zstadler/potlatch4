@@ -232,11 +232,16 @@ async function loadBox(box: Box): Promise<void> {
   dataStatus();
 }
 
-/** Show the selected entity's tags. */
+/** Show the selected entity's tags, under a link to the entity on openstreetmap.org. */
 function showInfo(entity: Entity | null): void {
   if (!entity) { infoEl.style.display = 'none'; return; }
-  const lines = [`${entity.type} ${entity.id} v${entity.version}`, ...Object.entries(entity.tags).map(([k, v]) => `${k}=${v}`)];
-  infoEl.textContent = lines.join('\n');
+  const link = document.createElement('a');
+  link.href = `https://www.openstreetmap.org/${entity.type}/${entity.id}`;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  link.textContent = `${entity.type} ${entity.id}`;
+  const lines = Object.entries(entity.tags).map(([k, v]) => `\n${k}=${v}`);
+  infoEl.replaceChildren(link, ...lines);
   infoEl.style.display = 'block';
 }
 
