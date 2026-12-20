@@ -239,14 +239,19 @@ export class Renderer {
     const path = () => {
       const p = new Path2D();
       points.forEach(([x, y], i) => (i === 0 ? p.moveTo(x, y) : p.lineTo(x, y)));
+      if (way.isArea()) p.closePath();
       return p;
     };
     // As in Potlatch 3 (WayUI.solidLines), an outer way's solid strokes and casings, including the selection
     // highlight, also run along its multipolygons' inner ways.
-    const inners = multis.flatMap(m => m.findMembersByRole('inner')).map(w => w.nodes.map(n => this.screen(n, view)));
+    const inners = multis.flatMap(m => m.findMembersByRole('inner'));
+    const innerPoints = inners.map(w => w.nodes.map(n => this.screen(n, view)));
     const solidPath = () => {
       const p = path();
-      for (const ring of inners) ring.forEach(([x, y], i) => (i === 0 ? p.moveTo(x, y) : p.lineTo(x, y)));
+      innerPoints.forEach((ring, r) => {
+        ring.forEach(([x, y], i) => (i === 0 ? p.moveTo(x, y) : p.lineTo(x, y)));
+        if (inners[r].isArea()) p.closePath();
+      });
       return p;
     };
     const push = (m: Map<number, Op[]>, sub: number, op: Op) => {
