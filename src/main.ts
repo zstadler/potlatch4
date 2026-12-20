@@ -59,6 +59,11 @@ function status(text: string): void {
   statusEl.textContent = styleError ? `${styleError} | ${text}` : text;
 }
 
+/** Show whether the user must zoom in to download, or downloads are pending, as Potlatch 3 does. */
+function dataStatus(): void {
+  status(pending > 0 ? 'Downloading...' : view.zoom < MIN_DATA_ZOOM ? 'Zoom in to download' : '');
+}
+
 /** Fetch a stylesheet file, failing on HTTP errors rather than parsing an error page. */
 async function fetchText(url: string): Promise<string> {
   const response = await fetch(url);
@@ -96,7 +101,7 @@ function viewBoxes(): BBox[] {
 
 /** Load OSM data for the parts of the visible area not yet downloaded (Potlatch 3 XMLConnection.loadBbox). */
 async function loadData(force = false): Promise<void> {
-  if (view.zoom < MIN_DATA_ZOOM) { status(`Zoom in to ${MIN_DATA_ZOOM} to load data`); return; }
+  if (view.zoom < MIN_DATA_ZOOM) { dataStatus(); return; }
   const views = viewBoxes().map(b => Box.fromBbox(b.west, b.south, b.east, b.north));
   if (graph.ways.size > MAX_WAYS) {
     const sel = renderer.selection.selected;
@@ -113,7 +118,7 @@ async function loadData(force = false): Promise<void> {
     view.redraw();
   }
   const boxes = force ? views : views.flatMap(v => fetchSet.getBoxes(v, MAX_BBOXES));
-  if (boxes.length === 0 && pending === 0) status(`${graph.ways.size} ways, ${graph.nodes.size} nodes loaded`);
+  if (boxes.length === 0) dataStatus();
   await Promise.all(boxes.map(box => loadBox(box)));
   await completeRelations();
 }
@@ -150,17 +155,18 @@ async function completeRelations(): Promise<void> {
 async function loadEntity(type: 'node' | 'way' | 'relation', id: number): Promise<void> {
   if (type === 'relation') completed.add(id);
   pending++;
-  status('Loading data...');
+  dataStatus();
   try {
     graph.loadJSON(await fetchEntity(type, id));
     renderer.invalidate();
     view.redraw();
-    status(`${graph.ways.size} ways, ${graph.nodes.size} nodes loaded`);
   } catch (e) {
     status(`Load failed: ${(e as Error).message}`);
+    return;
   } finally {
     pending--;
   }
+  dataStatus();
 }
 
 /** Nodes that make up an entity, for zooming to it. */
@@ -192,18 +198,19 @@ async function loadBox(box: Box): Promise<void> {
   };
   if ((bbox.east - bbox.west) * (bbox.north - bbox.south) > MAX_AREA) { status('Area too large to load'); return; }
   pending++;
-  status('Loading data...');
+  dataStatus();
   try {
     graph.loadJSON(await fetchMap(bbox));
     fetchSet.add(Box.fromBbox(bbox.west, bbox.south, bbox.east, bbox.north));
     renderer.invalidate();
     view.redraw();
-    status(`${graph.ways.size} ways, ${graph.nodes.size} nodes loaded`);
   } catch (e) {
     status(`Load failed: ${(e as Error).message}`);
+    return;
   } finally {
     pending--;
   }
+  dataStatus();
 }
 
 /** Show the selected entity's tags. */
