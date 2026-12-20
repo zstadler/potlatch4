@@ -37,7 +37,8 @@ export const BACKGROUNDS: Background[] = [
   { id: 'ofm-liberty', name: 'OpenFreeMap Liberty (vector)', type: 'vector', url: 'https://tiles.openfreemap.org/styles/liberty' },
   { id: 'ofm-bright', name: 'OpenFreeMap Bright (vector)', type: 'vector', url: 'https://tiles.openfreemap.org/styles/bright' },
   { id: 'ofm-positron', name: 'OpenFreeMap Positron (vector)', type: 'vector', url: 'https://tiles.openfreemap.org/styles/positron' },
-  { id: 'maplibre-demo', name: 'MapLibre demo tiles (vector)', type: 'vector', url: 'https://demotiles.maplibre.org/style.json' }
+  { id: 'maplibre-demo', name: 'MapLibre demo tiles (vector)', type: 'vector', url: 'https://demotiles.maplibre.org/style.json' },
+  { id: 'mapeak-hike', name: 'Mapeak Hike (vector)', type: 'vector', url: 'https://mapeak.com/styles/mapeak-hike.json' }
 ];
 
 /** The editor-layer-index, which Potlatch 3 loads at startup (Imagery.INDEX_URL). */
