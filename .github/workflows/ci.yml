@@ -17,6 +17,9 @@ jobs:
       - run: npm ci
       - name: Type check and build
         run: npm run build
+        env:
+          # Built-in Mapbox token for the published site; restrict it to the site's URL in the Mapbox account
+          VITE_MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
       - name: Unit tests
         run: npm test
       - name: Browser checks

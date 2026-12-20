@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { availableBackgrounds, BACKGROUNDS, parseIndex, pointInPolygon, rasterTiles, setApiKey } from '../src/map/backgrounds';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { availableBackgrounds, BACKGROUNDS, getApiKey, parseIndex, pointInPolygon, rasterTiles, setApiKey } from '../src/map/backgrounds';
 
 /** Entries copied from the editor-layer-index. */
 const index = JSON.parse(readFileSync(new URL('fixtures/imagery-index.json', import.meta.url), 'utf8'));
@@ -16,6 +16,7 @@ const ids = (view: typeof jerusalem) => availableBackgrounds([...BACKGROUNDS, ..
 
 describe('imagery index', () => {
   beforeEach(() => store.clear());
+  afterEach(() => vi.unstubAllEnvs());
 
   it('skips WMS, WMTS and the entries that are built in', () => {
     const parsed = parseIndex(index).map(b => b.id);
@@ -63,6 +64,17 @@ describe('imagery index', () => {
     expect(ids(jerusalem)).toContain('tf-cycle');
     const tf = parseIndex(index).find(b => b.id === 'tf-cycle')!;
     expect(rasterTiles(tf, 'tf-test').tiles[0]).toBe('https://a.tile.thunderforest.com/cycle/{z}/{x}/{y}.png?apikey=tf-test');
+  });
+
+  it('uses the built-in Mapbox token until the user sets a key', () => {
+    vi.stubEnv('VITE_MAPBOX_TOKEN', 'pk.builtin');
+    expect(ids(jerusalem)).toContain('Mapbox');
+    expect(getApiKey('mapbox_apikey')).toBe('pk.builtin');
+    expect(getApiKey('thunderforest_apikey')).toBe('');
+    setApiKey('mapbox_apikey', 'pk.user');
+    expect(getApiKey('mapbox_apikey')).toBe('pk.user');
+    setApiKey('mapbox_apikey', '');
+    expect(getApiKey('mapbox_apikey')).toBe('pk.builtin');
   });
 
   it('always offers the current background', () => {

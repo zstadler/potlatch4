@@ -1,4 +1,4 @@
-import { apiKeyName, availableBackgrounds, BACKGROUNDS, getApiKey, INDEX_IDS, INDEX_URL, parseIndex, setApiKey, type Background } from './map/backgrounds';
+import { apiKeyName, availableBackgrounds, BACKGROUNDS, defaultApiKey, INDEX_IDS, INDEX_URL, parseIndex, setApiKey, storedApiKey, type Background } from './map/backgrounds';
 import { MapView, ZOOM_OFFSET } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
 import { fetchEntity, fetchMap, type BBox } from './osm/api';
@@ -291,7 +291,8 @@ const optionsPanel = document.getElementById('options-panel')!;
 document.getElementById('options')!.onclick = () => { optionsPanel.hidden = !optionsPanel.hidden; };
 for (const [inputId, keyName] of [['mapbox-key', 'mapbox_apikey'], ['thunderforest-key', 'thunderforest_apikey']]) {
   const input = document.getElementById(inputId) as HTMLInputElement;
-  input.value = getApiKey(keyName);
+  input.value = storedApiKey(keyName);
+  if (defaultApiKey(keyName)) input.placeholder = 'Built-in key';
   input.onchange = () => {
     setApiKey(keyName, input.value.trim());
     if (apiKeyName(background.url) === keyName) view.setBackground(background);

@@ -112,10 +112,20 @@ export function apiKeyName(url: string): string | null {
   return null;
 }
 
-/** Read a stored API key. */
-export function getApiKey(name: string): string {
+/** A key built in from the repository secret MAPBOX_TOKEN, used until the user sets their own. */
+export function defaultApiKey(name: string): string {
+  return (name === 'mapbox_apikey' && import.meta.env.VITE_MAPBOX_TOKEN) || '';
+}
+
+/** Read the API key the user stored. */
+export function storedApiKey(name: string): string {
   const keys = JSON.parse(localStorage.getItem(KEY_STORE) || '{}') as Record<string, string>;
   return keys[name] || '';
+}
+
+/** Read the API key the user stored, or the built-in one. */
+export function getApiKey(name: string): string {
+  return storedApiKey(name) || defaultApiKey(name);
 }
 
 /** Store an API key. */
