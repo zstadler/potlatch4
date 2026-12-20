@@ -229,6 +229,9 @@ dimBox.checked = params.get('dim') === '1';
 dimBox.onchange = () => view.setDimming(dimBox.checked);
 view.setDimming(dimBox.checked);
 document.getElementById('load')!.onclick = () => loadData(true);
+const fullscreenButton = document.getElementById('fullscreen')!;
+fullscreenButton.hidden = !document.fullscreenEnabled;
+fullscreenButton.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
 view.onSelect = showInfo;
 
 /** Labels are drawn on a canvas, which does not wait for web fonts, so redraw once all DejaVu faces have loaded. */
