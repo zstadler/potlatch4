@@ -122,21 +122,23 @@ try {
   let { p, requests } = await open('?bg=none&relation=9351124');
   let s = await state(p);
   check('relation= selects the relation', s.selected === 'relation/9351124', s.selected);
-  check('relation= zooms to it and writes #map= with 4 decimals', /^#map=10(\.\d+)?\/31\.5\d{3}\/35\.4\d{3}$/.test(s.hash), s.hash);
+  check('relation= zooms to it and moves to the address as iD writes it, with 4 decimals', /^#background=none&id=r9351124&map=10(\.\d+)?\/31\.5\d{3}\/35\.4\d{3}$/.test(s.hash) && !(await p.evaluate(() => location.search)), s.hash);
   check('relation= downloads it whole and fills it', requests.includes('relation/9351124/full.json') && s.lakeRings === 1 && s.centreBlue, `${requests.join(', ')}; rings ${s.lakeRings}`);
   await p.screenshot({ path: 'screenshots/e2e-relation.png' });
   await p.close();
 
-  ({ p, requests } = await open('?bg=none&node=802929214#map=18/31.612140/35.564859'));
+  ({ p, requests } = await open('#background=none&id=n802929214&map=18/31.612140/35.564859'));
   s = await state(p);
-  check('#map= sets the view and stays as given', s.zoom === 18 && Math.abs(s.lat - 31.61214) < 1e-6 && Math.abs(s.lon - 35.564859) < 1e-6 && s.hash === '#map=18/31.612140/35.564859', s.hash);
-  check('node= selects the node', s.selected === 'node/802929214', s.selected);
+  check('map= sets the view and stays as given', s.zoom === 18 && Math.abs(s.lat - 31.61214) < 1e-6 && Math.abs(s.lon - 35.564859) < 1e-6 && s.hash === '#background=none&id=n802929214&map=18/31.612140/35.564859', s.hash);
+  check('iD\'s id= selects the node', s.selected === 'node/802929214', s.selected);
   check('an incomplete filled lake in view is downloaded whole', requests.filter(r => r === 'relation/9351124/full.json').length === 1 && s.lakeRings === 1, requests.join(', '));
   await p.close();
 
   ({ p, requests } = await open('?bg=none&way=1078556618'));
   s = await state(p);
-  check('way= selects the way and zooms to fit it with a 20 px margin, as iD does', s.selected === 'way/1078556618' && /^#map=18\.86\/31\.77/.test(s.hash), `${s.selected} ${s.hash}`);
+  check('way= selects the way and zooms to fit it with a 20 px margin, as iD does', s.selected === 'way/1078556618' && /^#background=none&id=w1078556618&map=18\.86\/31\.77/.test(s.hash), `${s.selected} ${s.hash}`);
+  await p.evaluate(() => window.p4.view.select(null));
+  check('deselecting removes id= from the address', /^#background=none&map=/.test(await p.evaluate(() => location.hash)));
   await p.close();
 
   ({ p, requests } = await open('?bg=none&zoom=16&lat=31.6121&lon=35.5649'));

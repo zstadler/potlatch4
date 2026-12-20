@@ -27,11 +27,22 @@ const MAX_WAYS = 3000;
 /** Filled multipolygons with more members than this are not downloaded whole. */
 const MAX_RELATION_MEMBERS = 500;
 
+const TYPES = { n: 'node', w: 'way', r: 'relation' } as const;
+/** iD's names for backgrounds that Potlatch 4 also has. */
+const ID_BACKGROUNDS: Record<string, string> = { MAPNIK: 'osm', Bing: 'bing' };
 const params = new URLSearchParams(location.search);
+const hashParams = new URLSearchParams(location.hash.slice(1));
 /** iD and openstreetmap.org keep the view in the address as #map=zoom/lat/lon. */
-const hashView = /^#map=([\d.]+)\/(-?[\d.]+)\/(-?[\d.]+)/.exec(location.hash);
-/** An object to download, show and select, given as node=, way= or relation= as in iD. */
-const target = (['node', 'way', 'relation'] as const).find(t => params.has(t));
+const hashView = /^([\d.]+)\/(-?[\d.]+)\/(-?[\d.]+)$/.exec(hashParams.get('map') ?? '');
+/**
+ * Objects to download, show and select: iD's id=r123,w456 (or id=relation/123, as openstreetmap.org passes it to
+ * iD), or openstreetmap.org's node=, way= or relation=.
+ */
+const targets: { type: 'node' | 'way' | 'relation'; id: number }[] = (hashParams.get('id') ?? params.get('id') ?? '').split(',').flatMap(s => {
+  const m = /^([nwr])(\d+)$/.exec(s) ?? /^(node|way|relation)\/(\d+)$/.exec(s);
+  return m ? [{ type: TYPES[m[1][0] as 'n'], id: Number(m[2]) }] : [];
+});
+for (const type of ['node', 'way', 'relation'] as const) if (params.has(type)) targets.push({ type, id: Number(params.get(type)) });
 const statusEl = document.getElementById('status')!;
 const infoEl = document.getElementById('info')!;
 const bgSelect = document.getElementById('background') as HTMLSelectElement;
@@ -40,7 +51,8 @@ const dimBox = document.getElementById('dim') as HTMLInputElement;
 
 const graph = new Graph();
 const renderer = new Renderer(graph);
-const background = BACKGROUNDS.find(b => b.id === params.get('bg')) ?? BACKGROUNDS[0];
+const bgParam = hashParams.get('background') ?? params.get('background') ?? params.get('bg') ?? '';
+const background = BACKGROUNDS.find(b => b.id === (ID_BACKGROUNDS[bgParam] ?? bgParam)) ?? BACKGROUNDS[0];
 const view = new MapView(document.getElementById('map')!, renderer, {
   lat: Number(hashView?.[2] ?? params.get('lat') ?? 31.7770),
   lon: Number(hashView?.[3] ?? params.get('lon') ?? 35.2165),
@@ -180,12 +192,19 @@ function entityNodes(e: Entity): Node[] {
   return [];
 }
 
-/** Keep the view in the address as #map=zoom/lat/lon, with the precision openstreetmap.org uses. */
+/**
+ * Keep the background, selection and view in the address as iD does, as #background=id&id=r123&map=zoom/lat/lon
+ * with the precision openstreetmap.org uses. The object and background parameters it replaces leave the query.
+ */
 function updateHash(): void {
   const c = view.map.getCenter();
   const zoom = view.map.getZoom() + ZOOM_OFFSET;
   const precision = Math.max(0, Math.ceil(Math.log10(2 ** zoom)));
-  history.replaceState(null, '', `#map=${Number(zoom.toFixed(2))}/${c.lat.toFixed(precision)}/${c.lng.toFixed(precision)}`);
+  const sel = renderer.selection.selected;
+  const query = new URLSearchParams(location.search);
+  for (const key of ['node', 'way', 'relation', 'id', 'bg', 'background']) query.delete(key);
+  const search = query.size ? `?${query}` : location.pathname;
+  history.replaceState(null, '', `${search}#background=${bgSelect.value}${sel ? `&id=${sel.type[0]}${sel.id}` : ''}&map=${Number(zoom.toFixed(2))}/${c.lat.toFixed(precision)}/${c.lng.toFixed(precision)}`);
 }
 
 /** Fetch one box enlarged by MARGIN on each edge, and record it as downloaded. */
@@ -222,7 +241,10 @@ function showInfo(entity: Entity | null): void {
 }
 
 for (const b of BACKGROUNDS) bgSelect.add(new Option(b.name, b.id, false, b === background));
-bgSelect.onchange = () => view.setBackground(BACKGROUNDS.find(b => b.id === bgSelect.value)!);
+bgSelect.onchange = () => {
+  view.setBackground(BACKGROUNDS.find(b => b.id === bgSelect.value)!);
+  updateHash();
+};
 for (const s of STYLESHEETS) styleSelect.add(new Option(s.name, s.url, false, s.name === (params.get('style') ?? 'Potlatch')));
 styleSelect.onchange = () => loadStylesheet(styleSelect.value);
 dimBox.checked = params.get('dim') === '1';
@@ -232,7 +254,10 @@ document.getElementById('load')!.onclick = () => loadData(true);
 const fullscreenButton = document.getElementById('fullscreen')!;
 fullscreenButton.hidden = !document.fullscreenEnabled;
 fullscreenButton.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
-view.onSelect = showInfo;
+view.onSelect = entity => {
+  showInfo(entity);
+  updateHash();
+};
 
 /** Labels are drawn on a canvas, which does not wait for web fonts, so redraw once all DejaVu faces have loaded. */
 const fonts = Promise.all(['', 'bold ', 'italic ', 'italic bold '].map(f => document.fonts.load(`${f}12px DejaVu`))).then(() => view.redraw());
@@ -244,11 +269,11 @@ const ready = (async () => {
   if (!fixture) view.map.on('moveend', () => loadData());
   view.map.on('moveend', updateHash);
   await stylesheet;
-  if (target && !fixture) {
-    const id = Number(params.get(target));
-    await loadEntity(target, id);
-    const entity = graph.entity(target, id);
-    const nodes = entity ? entityNodes(entity) : [];
+  if (targets.length > 0 && !fixture) {
+    await Promise.all(targets.map(t => loadEntity(t.type, t.id)));
+    const entities = targets.flatMap(t => graph.entity(t.type, t.id) ?? []);
+    const entity = entities[0];
+    const nodes = entities.flatMap(entityNodes);
     if (!hashView && nodes.length > 0) {
       const lons = nodes.map(n => n.lon);
       const lats = nodes.map(n => n.lat);
