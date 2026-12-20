@@ -127,6 +127,30 @@ try {
   check('relation= zooms to it and moves to the address as iD writes it, with 4 decimals', /^#background=none&id=r9351124&map=10(\.\d+)?\/31\.5\d{3}\/35\.4\d{3}$/.test(s.hash) && !(await p.evaluate(() => location.search)), s.hash);
   check('relation= downloads it whole and fills it', requests.includes('relation/9351124/full.json') && s.lakeRings === 1 && s.centreBlue, `${requests.join(', ')}; rings ${s.lakeRings}`);
   await p.screenshot({ path: 'screenshots/e2e-relation.png' });
+  const mapBox2 = await (await p.$('#map')).boundingBox();
+  const edge = await p.evaluate(() => {
+    const { graph, renderer, view } = window.p4;
+    const v = view.view();
+    for (const m of graph.relations.get(9351124).members) {
+      const w = m.role === 'outer' && graph.ways.get(m.ref);
+      if (!w || w.hasInterestingTags()) continue;
+      for (const n of w.nodes) {
+        const q = view.map.project([n.lon, n.lat]);
+        if (q.x > 50 && q.y > 50 && q.x < v.width - 50 && q.y < v.height - 50 && renderer.hitTest(q.x, q.y) === graph.relations.get(9351124)) return { way: w.id, x: q.x, y: q.y };
+      }
+    }
+    return null;
+  });
+  await p.evaluate(() => window.p4.view.select(null));
+  if (edge) await p.mouse.click(mapBox2.x + edge.x, mapBox2.y + edge.y);
+  await new Promise(r => setTimeout(r, 300));
+  s = await state(p);
+  check('clicking an untagged outer way selects its multipolygon', !!edge && s.selected === 'relation/9351124', `${edge ? `way ${edge.way}` : 'no untagged outer way on screen'} -> ${s.selected}`);
+  const inside = await p.evaluate(() => window.p4.renderer.hitTest(window.p4.view.view().width / 2, window.p4.view.view().height / 2));
+  await p.mouse.click(mapBox2.x + mapBox2.width / 2, mapBox2.y + mapBox2.height / 2);
+  await new Promise(r => setTimeout(r, 300));
+  s = await state(p);
+  check('clicking inside a filled area selects nothing, as in Potlatch 3 and JOSM', s.centreBlue && inside === null && s.selected === null, s.selected);
   await p.close();
 
   ({ p, requests } = await open('#background=none&id=n802929214&map=18/31.612140/35.564859'));
