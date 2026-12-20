@@ -1,6 +1,8 @@
 # potlatch4
 Potlatch 4: a TypeScript web rewrite of the Potlatch 3 OpenStreetMap editor, with a Tauri desktop shell
 
+Try the latest version of `main` at https://zstadler.github.io/potlatch4/
+
 ## Architecture
 
 - **Map engine: [MapLibre GL JS](https://maplibre.org/).** MapLibre owns the camera (pan and zoom) and draws the background. Raster imagery (TMS, Bing `{quadkey}`, WMS `{bbox-epsg-3857}`) and vector styles (any MapLibre style JSON, for example OpenFreeMap) are interchangeable backgrounds. See `src/map/backgrounds.ts`.
