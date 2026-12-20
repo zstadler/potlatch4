@@ -219,8 +219,9 @@ export class Renderer {
     let isArea = way.isArea();
     let baseTags = way.tags;
     // An untagged outer way is styled with its multipolygon's tags, as in Potlatch 3, but its fill is
-    // drawn once for the whole relation by drawMultipolygon.
+    // drawn once for the whole relation by drawMultipolygon, and so is its label once the rings close.
     const useRelationTags = !way.hasInterestingTags() && multis.length > 0;
+    const labelledByRelation = useRelationTags && (this.rings.get(multis[0])?.length ?? 0) > 0;
     if (useRelationTags) {
       baseTags = multis[0].tags;
       isArea = true;
@@ -295,7 +296,7 @@ export class Renderer {
         }
       }
       const t = sl.textStyles[subpart];
-      if (t) {
+      if (t && !labelledByRelation) {
         interactive ||= t.interactive;
         const text = t.str('text') ? tags[t.str('text')!] : undefined;
         if (text) {
@@ -318,7 +319,8 @@ export class Renderer {
   /**
    * Fill a multipolygon relation once, as polygons of closed outer rings with their holes. It is styled
    * with the relation's tags and the :area class, matched as its first outer way so that the Potlatch 3
-   * stylesheets' way selectors apply. Strokes and labels stay with the member ways.
+   * stylesheets' way selectors apply. Strokes stay with the member ways; the label is written once, on the
+   * largest polygon as clipped to the view.
    */
   private drawMultipolygon(rel: Relation, view: View, bucket: (layer: number) => LayerBucket): void {
     let polygons = this.rings.get(rel);
@@ -358,6 +360,23 @@ export class Renderer {
         ctx.fillStyle = img && img.complete && img.naturalWidth ? ctx.createPattern(img, 'repeat')! : rgba(s.num('fill_color'), opacityOr1(s.num('fill_opacity')));
         ctx.fill(path(), 'evenodd');
         ctx.restore();
+      });
+    }
+    const area = (pts: [number, number][]) => Math.abs(pts.reduce((a, [x0, y0], i) => a + x0 * pts[(i + 1) % pts.length][1] - pts[(i + 1) % pts.length][0] * y0, 0));
+    for (const subpart of sl.subparts) {
+      const t = sl.textStyles[subpart];
+      const text = t && t.str('text') ? tags[t.str('text')!] : undefined;
+      if (!text) continue;
+      b.names.push(ctx => {
+        const rings = visible.map(p => clipToRect(p.outer.map(n => this.screen(n, view)), view.width, view.height));
+        const points = rings.reduce((m, r) => (area(r) > area(m) ? r : m));
+        const label = t.bool('font_caps') ? text.toUpperCase() : text;
+        if (t.bool('text_center')) {
+          const c = this.centroid(points, true);
+          if (c) this.writeLabel(ctx, t, label, c[0], c[1]);
+        } else {
+          this.writeNameOnPath(ctx, t, label, points, t.num('text_offset') || 0);
+        }
       });
     }
   }
@@ -630,6 +649,32 @@ export class Renderer {
     }
     return null;
   }
+}
+
+/** Clip a closed ring to the rectangle 0..width x 0..height (Sutherland-Hodgman). */
+function clipToRect(points: [number, number][], width: number, height: number): [number, number][] {
+  const edges: [(p: [number, number]) => boolean, (a: [number, number], b: [number, number]) => [number, number]][] = [
+    [p => p[0] >= 0, (a, b) => [0, a[1] + (b[1] - a[1]) * (0 - a[0]) / (b[0] - a[0])]],
+    [p => p[0] <= width, (a, b) => [width, a[1] + (b[1] - a[1]) * (width - a[0]) / (b[0] - a[0])]],
+    [p => p[1] >= 0, (a, b) => [a[0] + (b[0] - a[0]) * (0 - a[1]) / (b[1] - a[1]), 0]],
+    [p => p[1] <= height, (a, b) => [a[0] + (b[0] - a[0]) * (height - a[1]) / (b[1] - a[1]), height]]
+  ];
+  let out = points;
+  for (const [inside, cross] of edges) {
+    const ring = out;
+    out = [];
+    ring.forEach((b, i) => {
+      const a = ring[(i + ring.length - 1) % ring.length];
+      if (inside(b)) {
+        if (!inside(a)) out.push(cross(a, b));
+        out.push(b);
+      } else if (inside(a)) {
+        out.push(cross(a, b));
+      }
+    });
+  }
+  if (out.length > 0) out.push(out[0]);
+  return out;
 }
 
 /** Distance from a point to a line segment. */

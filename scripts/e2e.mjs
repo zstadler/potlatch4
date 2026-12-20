@@ -108,13 +108,13 @@ try {
     await new Promise(r => setTimeout(r, 700));
     await p.evaluate(() => window.p4.ready());
   };
-  /** The page's state: address, zoom, centre, selection, status, and whether the Dead Sea is filled at the view centre. */
+  /** The page's state: address, zoom, centre, selection, status, and whether the Dead Sea is filled just below the view centre, clear of its name. */
   const state = p => p.evaluate(() => {
     const { view, renderer, graph } = window.p4;
     const sel = renderer.selection.selected;
     const rel = graph.relations.get(9351124);
     const canvas = view.canvas;
-    const [r, g, b, a] = canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data;
+    const [r, g, b, a] = canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height * 0.6, 1, 1).data;
     const c = view.map.getCenter();
     return {
       hash: location.hash, zoom: view.zoom, lat: c.lat, lon: c.lng, selected: sel ? `${sel.type}/${sel.id}` : null,
