@@ -194,6 +194,31 @@ try {
   s = await state(p);
   check('status asks to zoom in below 15, and clears when back in a downloaded area', zoomedOut === 'Zoom in to download' && s.status === '' && requests.length === before16, `"${zoomedOut}" then "${s.status}"`);
   await p.close();
+
+  ({ p } = await open('?zoom=16&lat=31.6121&lon=35.5649'));
+  const menu = () => p.$$eval('#background option', options => options.map(o => o.value));
+  let ids = await menu();
+  check('the background menu adds default worldwide imagery from the index, with None first', ids[0] === 'none' && ids.includes('EsriWorldImagery') && ids.includes('osm') && !ids.includes('OpenTopoMap'), ids.join(', '));
+  check('Mapbox and Thunderforest are not offered without a key', !ids.includes('Mapbox') && !ids.includes('tf-cycle'));
+  await p.click('#options');
+  await p.type('#mapbox-key', 'pk.test');
+  await p.$eval('#mapbox-key', el => el.dispatchEvent(new Event('change')));
+  ids = await menu();
+  check('a Mapbox key adds Mapbox to the menu', ids.includes('Mapbox') && !ids.includes('tf-cycle'), ids.join(', '));
+  await p.select('#background', 'EsriWorldImagery');
+  check('choosing a background puts it in the address', (await p.evaluate(() => location.hash)).startsWith('#background=EsriWorldImagery&'));
+  await p.close();
+
+  ({ p } = await open('?zoom=16&lat=31.6121&lon=35.5649'));
+  check('the last chosen background, from the index, is used on the next visit', await p.evaluate(() => location.hash.startsWith('#background=EsriWorldImagery&') && document.getElementById('background').value === 'EsriWorldImagery' && 'imagery' in window.p4.view.map.getStyle().sources));
+  check('the Mapbox key is remembered', await p.$eval('#mapbox-key', el => el.value === 'pk.test'));
+  await p.close();
+  ({ p } = await open('#background=MAPNIK&map=16/31.6121/35.5649'));
+  check('the background in the address wins, with iD names', await p.evaluate(() => document.getElementById('background').value === 'osm' && window.p4.view.map.getStyle().sources.imagery?.tiles[0].startsWith('https://tile.openstreetmap.org/')));
+  await p.close();
+  ({ p } = await open('?zoom=16&lat=31.6121&lon=35.5649'));
+  check('a background from the address is not remembered', await p.evaluate(() => location.hash.startsWith('#background=EsriWorldImagery&')));
+  await p.close();
 } finally {
   await browser.close();
   await server.close();

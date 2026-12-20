@@ -1,0 +1,452 @@
+[
+ {
+  "id": "Bing",
+  "name": "Bing Maps Aerial",
+  "type": "bing",
+  "url": "https://www.bing.com/maps",
+  "default": true,
+  "extent": {
+   "max_zoom": 22,
+   "min_zoom": 1
+  }
+ },
+ {
+  "id": "MAPNIK",
+  "name": "OpenStreetMap (Standard)",
+  "type": "tms",
+  "url": "https://tile.openstreetmap.org/{zoom}/{x}/{y}.png",
+  "default": true,
+  "attribution": {
+   "required": true,
+   "text": "\u00a9 OpenStreetMap contributors, ODbL 1.0",
+   "url": "https://www.openstreetmap.org"
+  },
+  "extent": {
+   "max_zoom": 19
+  }
+ },
+ {
+  "id": "Mapbox",
+  "name": "Mapbox Satellite",
+  "type": "tms",
+  "url": "https://{switch:a,b,c,d}.tiles.mapbox.com/v4/mapbox.satellite/{zoom}/{x}/{y}.jpg?access_token={apikey}",
+  "default": true,
+  "attribution": {
+   "required": true,
+   "text": "Terms & Feedback",
+   "url": "https://www.mapbox.com/about/maps"
+  },
+  "extent": {
+   "max_zoom": 22
+  }
+ },
+ {
+  "id": "tf-cycle",
+  "name": "Thunderforest OpenCycleMap",
+  "type": "tms",
+  "url": "https://{switch:a,b,c}.tile.thunderforest.com/cycle/{zoom}/{x}/{y}.png?apikey={apikey}",
+  "attribution": {
+   "required": true,
+   "text": "Maps \u00a9 Thunderforest, Data \u00a9 OpenStreetMap contributors",
+   "url": "https://www.thunderforest.com/terms"
+  },
+  "extent": {
+   "max_zoom": 22
+  }
+ },
+ {
+  "id": "EsriWorldImagery",
+  "name": "Esri World Imagery",
+  "type": "tms",
+  "url": "https://{switch:services,server}.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/{zoom}/{y}/{x}",
+  "default": true,
+  "attribution": {
+   "required": true,
+   "text": "Terms & Feedback",
+   "url": "https://wiki.openstreetmap.org/wiki/Esri"
+  },
+  "extent": {
+   "max_zoom": 22
+  }
+ },
+ {
+  "id": "OpenTopoMap",
+  "name": "OpenTopoMap",
+  "type": "tms",
+  "url": "https://{switch:a,b,c}.tile.opentopomap.org/{zoom}/{x}/{y}.png",
+  "attribution": {
+   "required": true,
+   "text": "Kartendaten: \u00a9 OpenStreetMap-Mitwirkende, SRTM | Kartendarstellung: \u00a9 OpenTopoMap (CC-BY-SA)",
+   "url": "https://opentopomap.org/about#verwendung"
+  },
+  "extent": {
+   "max_zoom": 17,
+   "min_zoom": 3
+  }
+ },
+ {
+  "id": "osmim-imagicode-S2A_R022_N06_20151221T103009",
+  "name": "imagico.de: Cotonou",
+  "type": "tms",
+  "url": "https://imagico.de/map/osmim_tiles.php?layer=S2A_R022_N06_20151221T103009&z={zoom}&x={x}&y={-y}",
+  "attribution": {
+   "required": true,
+   "text": "imagico.de OSM images for mapping",
+   "url": "https://imagico.de/maps/#osmim"
+  },
+  "extent": {
+   "max_zoom": 14,
+   "polygon": [
+    [
+     [
+      1.8397,
+      6.2578
+     ],
+     [
+      2.4978,
+      6.2581
+     ],
+     [
+      2.5494,
+      6.4891
+     ],
+     [
+      2.5494,
+      7.1143
+     ],
+     [
+      1.8397,
+      7.1143
+     ],
+     [
+      1.8397,
+      6.2578
+     ]
+    ]
+   ]
+  }
+ },
+ {
+  "id": "EOXAT2024CLOUDLESS",
+  "name": "eox.at 2024 cloudless",
+  "type": "wms",
+  "url": "https://tiles.maps.eox.at/wms?FORMAT=image/png&TRANSPARENT=TRUE&VERSION=1.1.1&SERVICE=WMS&REQUEST=GetMap&LAYERS=s2cloudless-2024_3857&STYLES=&SRS={proj}&WIDTH={width}&HEIGHT={height}&BBOX={bbox}",
+  "default": false,
+  "attribution": {
+   "required": true,
+   "text": "Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)",
+   "url": "https://s2maps.eu/"
+  },
+  "extent": {
+   "max_zoom": 18
+  }
+ },
+ {
+  "id": "Bern-AmtlicheVermessung",
+  "name": "Amtliche Vermessung farbig WMTS, OpenData.swiss, Geoinformation Stadt Bern",
+  "type": "wmts",
+  "url": "https://map.bern.ch/arcgis/rest/services/AV_farbig/MapServer/WMTS?",
+  "attribution": {
+   "required": true,
+   "text": "Amtliche Vermessung farbig WMTS, OpenData.swiss, Geoinformation Stadt Bern"
+  },
+  "extent": {
+   "polygon": [
+    [
+     [
+      7.54,
+      46.86
+     ],
+     [
+      7.55,
+      46.86
+     ],
+     [
+      7.55,
+      46.88
+     ],
+     [
+      7.54,
+      46.88
+     ],
+     [
+      7.54,
+      46.9
+     ],
+     [
+      7.53,
+      46.9
+     ],
+     [
+      7.53,
+      46.91
+     ],
+     [
+      7.52,
+      46.91
+     ],
+     [
+      7.52,
+      46.92
+     ],
+     [
+      7.53,
+      46.92
+     ],
+     [
+      7.53,
+      46.95
+     ],
+     [
+      7.52,
+      46.95
+     ],
+     [
+      7.52,
+      46.96
+     ],
+     [
+      7.55,
+      46.96
+     ],
+     [
+      7.55,
+      46.99
+     ],
+     [
+      7.54,
+      46.99
+     ],
+     [
+      7.54,
+      47.01
+     ],
+     [
+      7.48,
+      47.01
+     ],
+     [
+      7.48,
+      47.03
+     ],
+     [
+      7.49,
+      47.03
+     ],
+     [
+      7.49,
+      47.04
+     ],
+     [
+      7.47,
+      47.04
+     ],
+     [
+      7.47,
+      47.05
+     ],
+     [
+      7.44,
+      47.05
+     ],
+     [
+      7.44,
+      47.04
+     ],
+     [
+      7.4,
+      47.04
+     ],
+     [
+      7.4,
+      47.03
+     ],
+     [
+      7.37,
+      47.03
+     ],
+     [
+      7.37,
+      47.02
+     ],
+     [
+      7.32,
+      47.02
+     ],
+     [
+      7.32,
+      47.01
+     ],
+     [
+      7.29,
+      47.01
+     ],
+     [
+      7.29,
+      47.0
+     ],
+     [
+      7.28,
+      47.0
+     ],
+     [
+      7.28,
+      46.99
+     ],
+     [
+      7.27,
+      46.99
+     ],
+     [
+      7.27,
+      46.98
+     ],
+     [
+      7.25,
+      46.98
+     ],
+     [
+      7.25,
+      46.97
+     ],
+     [
+      7.24,
+      46.97
+     ],
+     [
+      7.24,
+      46.96
+     ],
+     [
+      7.23,
+      46.96
+     ],
+     [
+      7.23,
+      46.94
+     ],
+     [
+      7.24,
+      46.94
+     ],
+     [
+      7.24,
+      46.93
+     ],
+     [
+      7.23,
+      46.93
+     ],
+     [
+      7.23,
+      46.91
+     ],
+     [
+      7.25,
+      46.91
+     ],
+     [
+      7.25,
+      46.89
+     ],
+     [
+      7.27,
+      46.89
+     ],
+     [
+      7.27,
+      46.88
+     ],
+     [
+      7.29,
+      46.88
+     ],
+     [
+      7.29,
+      46.89
+     ],
+     [
+      7.34,
+      46.89
+     ],
+     [
+      7.34,
+      46.88
+     ],
+     [
+      7.35,
+      46.88
+     ],
+     [
+      7.35,
+      46.86
+     ],
+     [
+      7.39,
+      46.86
+     ],
+     [
+      7.39,
+      46.87
+     ],
+     [
+      7.4,
+      46.87
+     ],
+     [
+      7.4,
+      46.88
+     ],
+     [
+      7.41,
+      46.88
+     ],
+     [
+      7.41,
+      46.87
+     ],
+     [
+      7.43,
+      46.87
+     ],
+     [
+      7.43,
+      46.86
+     ],
+     [
+      7.42,
+      46.86
+     ],
+     [
+      7.42,
+      46.85
+     ],
+     [
+      7.45,
+      46.85
+     ],
+     [
+      7.45,
+      46.86
+     ],
+     [
+      7.5,
+      46.86
+     ],
+     [
+      7.5,
+      46.85
+     ],
+     [
+      7.54,
+      46.85
+     ],
+     [
+      7.54,
+      46.86
+     ]
+    ]
+   ]
+  }
+ }
+]

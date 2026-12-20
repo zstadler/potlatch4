@@ -1,4 +1,4 @@
-import { BACKGROUNDS } from './map/backgrounds';
+import { apiKeyName, availableBackgrounds, BACKGROUNDS, getApiKey, INDEX_IDS, INDEX_URL, parseIndex, setApiKey, type Background } from './map/backgrounds';
 import { MapView, ZOOM_OFFSET } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
 import { fetchEntity, fetchMap, type BBox } from './osm/api';
@@ -28,8 +28,8 @@ const MAX_WAYS = 3000;
 const MAX_RELATION_MEMBERS = 500;
 
 const TYPES = { n: 'node', w: 'way', r: 'relation' } as const;
-/** iD's names for backgrounds that Potlatch 4 also has. */
-const ID_BACKGROUNDS: Record<string, string> = { MAPNIK: 'osm', Bing: 'bing' };
+/** Where the last background chosen from the menu is kept, as Potlatch 3 keeps background_name. */
+const BACKGROUND_STORE = 'potlatch4.background';
 const params = new URLSearchParams(location.search);
 const hashParams = new URLSearchParams(location.hash.slice(1));
 /** iD and openstreetmap.org keep the view in the address as #map=zoom/lat/lon. */
@@ -52,7 +52,11 @@ const dimBox = document.getElementById('dim') as HTMLInputElement;
 const graph = new Graph();
 const renderer = new Renderer(graph);
 const bgParam = hashParams.get('background') ?? params.get('background') ?? params.get('bg') ?? '';
-const background = BACKGROUNDS.find(b => b.id === (ID_BACKGROUNDS[bgParam] ?? bgParam)) ?? BACKGROUNDS[0];
+/** Backgrounds: the built-in ones, then the imagery index once loaded. */
+let backgrounds = BACKGROUNDS;
+/** The background in the address, else the one last chosen, else None. It may be in the index, which loads later. */
+let backgroundId = INDEX_IDS[bgParam] ?? (bgParam || localStorage.getItem(BACKGROUND_STORE) || 'none');
+let background = BACKGROUNDS.find(b => b.id === backgroundId) ?? BACKGROUNDS[0];
 const view = new MapView(document.getElementById('map')!, renderer, {
   lat: Number(hashView?.[2] ?? params.get('lat') ?? 31.7770),
   lon: Number(hashView?.[3] ?? params.get('lon') ?? 35.2165),
@@ -204,7 +208,7 @@ function updateHash(): void {
   const query = new URLSearchParams(location.search);
   for (const key of ['node', 'way', 'relation', 'id', 'bg', 'background']) query.delete(key);
   const search = query.size ? `?${query}` : location.pathname;
-  history.replaceState(null, '', `${search}#background=${bgSelect.value}${sel ? `&id=${sel.type[0]}${sel.id}` : ''}&map=${Number(zoom.toFixed(2))}/${c.lat.toFixed(precision)}/${c.lng.toFixed(precision)}`);
+  history.replaceState(null, '', `${search}#background=${backgroundId}${sel ? `&id=${sel.type[0]}${sel.id}` : ''}&map=${Number(zoom.toFixed(2))}/${c.lat.toFixed(precision)}/${c.lng.toFixed(precision)}`);
 }
 
 /** Fetch one box enlarged by MARGIN on each edge, and record it as downloaded. */
@@ -245,11 +249,55 @@ function showInfo(entity: Entity | null): void {
   infoEl.style.display = 'block';
 }
 
-for (const b of BACKGROUNDS) bgSelect.add(new Option(b.name, b.id, false, b === background));
-bgSelect.onchange = () => {
-  view.setBackground(BACKGROUNDS.find(b => b.id === bgSelect.value)!);
+/** Offer the backgrounds available at the view centre, keeping the current one. */
+function listBackgrounds(): void {
+  const c = view.map.getCenter();
+  const list = availableBackgrounds(backgrounds, { lon: c.lng, lat: c.lat, ...view.bounds() }, background);
+  if (list.map(b => b.id).join() !== [...bgSelect.options].map(o => o.value).join()) {
+    bgSelect.replaceChildren(...list.map(b => new Option(b.name, b.id)));
+  }
+  bgSelect.value = background.id;
+}
+
+/** Show a background and put it in the address. */
+function setBackground(bg: Background): void {
+  background = bg;
+  backgroundId = bg.id;
+  view.setBackground(bg);
+  listBackgrounds();
   updateHash();
+}
+
+/** Load the imagery index, as Potlatch 3 does at startup, and switch to the background asked for if it is there. */
+async function loadIndex(): Promise<void> {
+  try {
+    const response = await fetch(INDEX_URL);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    backgrounds = [...BACKGROUNDS, ...parseIndex(await response.json())];
+  } catch {
+    return;
+  }
+  const wanted = backgrounds.find(b => b.id === backgroundId) ?? BACKGROUNDS[0];
+  if (wanted !== background) setBackground(wanted);
+  else listBackgrounds();
+}
+
+listBackgrounds();
+bgSelect.onchange = () => {
+  localStorage.setItem(BACKGROUND_STORE, bgSelect.value);
+  setBackground(backgrounds.find(b => b.id === bgSelect.value)!);
 };
+const optionsPanel = document.getElementById('options-panel')!;
+document.getElementById('options')!.onclick = () => { optionsPanel.hidden = !optionsPanel.hidden; };
+for (const [inputId, keyName] of [['mapbox-key', 'mapbox_apikey'], ['thunderforest-key', 'thunderforest_apikey']]) {
+  const input = document.getElementById(inputId) as HTMLInputElement;
+  input.value = getApiKey(keyName);
+  input.onchange = () => {
+    setApiKey(keyName, input.value.trim());
+    if (apiKeyName(background.url) === keyName) view.setBackground(background);
+    listBackgrounds();
+  };
+}
 for (const s of STYLESHEETS) styleSelect.add(new Option(s.name, s.url, false, s.name === (params.get('style') ?? 'Potlatch')));
 styleSelect.onchange = () => loadStylesheet(styleSelect.value);
 dimBox.checked = params.get('dim') === '1';
@@ -269,10 +317,12 @@ const fonts = Promise.all(['', 'bold ', 'italic ', 'italic bold '].map(f => docu
 
 const ready = (async () => {
   await fonts;
+  const index = loadIndex();
   const fixture = params.get('fixture');
   const stylesheet = loadStylesheet(styleSelect.value);
   if (!fixture) view.map.on('moveend', () => loadData());
   view.map.on('moveend', updateHash);
+  view.map.on('moveend', listBackgrounds);
   await stylesheet;
   if (targets.length > 0 && !fixture) {
     await Promise.all(targets.map(t => loadEntity(t.type, t.id)));
@@ -295,6 +345,7 @@ const ready = (async () => {
   } else {
     await loadData();
   }
+  await index;
   const select = params.get('select');
   if (select) {
     const [type, id] = select.split('/');
