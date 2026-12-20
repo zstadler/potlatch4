@@ -228,8 +228,8 @@ export class Renderer {
     }
     const classes: string[] = [];
     if (isArea) classes.push('area');
-    if (this.selection.selected === way || this.highlightedWith(way, this.selection.selected)) classes.push('selected');
-    if (this.selection.hover === way || this.highlightedWith(way, this.selection.hover)) classes.push('hover');
+    if (this.selection.selected === way || this.isMemberOf(way, this.selection.selected)) classes.push('selected');
+    if (this.selection.hover === way || this.isMemberOf(way, this.selection.hover)) classes.push('hover');
     const { sl, tags } = this.styles(way, baseTags, classes, view.zoom);
     let layer = sl.layerOverride();
     if (isNaN(layer)) layer = tags.layer ? Math.min(Math.max(Number(tags.layer) || 0, MIN_LAYER), MAX_LAYER) : 0;
@@ -239,6 +239,14 @@ export class Renderer {
     const path = () => {
       const p = new Path2D();
       points.forEach(([x, y], i) => (i === 0 ? p.moveTo(x, y) : p.lineTo(x, y)));
+      return p;
+    };
+    // As in Potlatch 3 (WayUI.solidLines), an outer way's solid strokes and casings, including the selection
+    // highlight, also run along its multipolygons' inner ways.
+    const inners = multis.flatMap(m => m.findMembersByRole('inner')).map(w => w.nodes.map(n => this.screen(n, view)));
+    const solidPath = () => {
+      const p = path();
+      for (const ring of inners) ring.forEach(([x, y], i) => (i === 0 ? p.moveTo(x, y) : p.lineTo(x, y)));
       return p;
     };
     const push = (m: Map<number, Op[]>, sub: number, op: Op) => {
@@ -262,7 +270,7 @@ export class Renderer {
             ctx.lineCap = lineCap(s.str('linecap'));
             ctx.lineJoin = lineJoin(s.str('linejoin'));
             ctx.setLineDash(dashes);
-            ctx.stroke(path());
+            ctx.stroke(dashes.length > 0 ? path() : solidPath());
             ctx.restore();
             if (dashes.length > 0 && s.str('line_style')) this.lineDecoration(ctx, s, points);
           });
@@ -288,7 +296,7 @@ export class Renderer {
             ctx.lineCap = lineCap(s.str('linecap'));
             ctx.lineJoin = lineJoin(s.str('linejoin'));
             ctx.setLineDash(dashes);
-            ctx.stroke(path());
+            ctx.stroke(dashes.length > 0 ? path() : solidPath());
             ctx.restore();
           });
           drawn = true;
@@ -381,13 +389,9 @@ export class Renderer {
     }
   }
 
-  /**
-   * Whether `way` is highlighted along with `entity`: a multipolygon relation selected or hovered as a whole, or, as in
-   * Potlatch 3, an outer way of a multipolygon that has `way` as an inner way.
-   */
-  private highlightedWith(way: Way, entity: Entity | null): boolean {
-    if (entity instanceof Relation) return way.parents.has(entity);
-    return entity instanceof Way && entity !== way && entity.findParentRelationsOfType('multipolygon', 'outer').some(m => m.hasMemberInRole(way, 'inner'));
+  /** Whether `way` is drawn as part of `entity`, a multipolygon relation selected or hovered as a whole. */
+  private isMemberOf(way: Way, entity: Entity | null): boolean {
+    return entity instanceof Relation && way.parents.has(entity);
   }
 
   /** Whether the stylesheet fills multipolygon `rel` at `zoom`, styled from a loaded outer way as in drawMultipolygon. */
