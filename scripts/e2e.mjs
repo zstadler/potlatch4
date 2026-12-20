@@ -53,6 +53,8 @@ try {
     await new Promise(r => setTimeout(r, 300));
     const selected = await page.evaluate(() => window.p4.renderer.selection.selected?.id ?? null);
     check('click selects the way', selected === target.id, `selected ${selected}`);
+    const hash = await page.evaluate(() => location.hash);
+    check('the address follows the selection as id=', hash.startsWith(`#background=none&id=w${target.id}&map=`), hash);
     const info = await page.$eval('#info', el => getComputedStyle(el).display !== 'none' && el.textContent.includes('highway=residential'));
     check('tag panel shows the way', info);
     await page.screenshot({ path: 'screenshots/e2e-selected.png' });
@@ -139,6 +141,19 @@ try {
   check('way= selects the way and zooms to fit it with a 20 px margin, as iD does', s.selected === 'way/1078556618' && /^#background=none&id=w1078556618&map=18\.86\/31\.77/.test(s.hash), `${s.selected} ${s.hash}`);
   await p.evaluate(() => window.p4.view.select(null));
   check('deselecting removes id= from the address', /^#background=none&map=/.test(await p.evaluate(() => location.hash)));
+  await p.close();
+
+  ({ p, requests } = await open('#background=none&id=way/1078556618,n802929214'));
+  s = await state(p);
+  const both = await p.evaluate(() => {
+    const { graph, view } = window.p4;
+    const b = view.bounds();
+    const way = graph.ways.get(1078556618);
+    const node = graph.nodes.get(802929214);
+    if (!way || !node) return false;
+    return [...way.nodes, node].every(n => n.lon >= b.west && n.lon <= b.east && n.lat >= b.south && n.lat <= b.north);
+  });
+  check('id= with several objects, in openstreetmap.org\'s way/123 form too, loads them all, fits them and selects the first', both && s.selected === 'way/1078556618' && s.hash.startsWith('#background=none&id=w1078556618&map='), `${s.selected} ${s.hash}`);
   await p.close();
 
   ({ p, requests } = await open('?bg=none&zoom=16&lat=31.6121&lon=35.5649'));
