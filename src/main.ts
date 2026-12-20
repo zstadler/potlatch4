@@ -266,7 +266,7 @@ const ready = (async () => {
 (window as unknown as { p4: unknown }).p4 = {
   view, graph, renderer,
   ready: () => ready.then(() => new Promise<void>(resolve => {
-    const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() ? resolve() : setTimeout(check, 100));
+    const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && view.drawn ? resolve() : setTimeout(check, 100));
     check();
   }))
 };

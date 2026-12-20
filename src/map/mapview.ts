@@ -95,6 +95,11 @@ export class MapView {
     this.map.triggerRepaint();
   }
 
+  /** Whether the overlay has been drawn since the last redraw request. */
+  get drawn(): boolean {
+    return !this.dirty;
+  }
+
   /** The current screen transform. */
   view(): View {
     const c = this.map.getCenter();

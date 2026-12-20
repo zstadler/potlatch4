@@ -46,7 +46,8 @@ try {
     }
     return null;
   });
-  check('found a residential way on screen', !!target, target ? `way ${target.id}` : '');
+  const loaded = await page.evaluate(() => `${window.p4.graph.ways.size} ways, ${window.p4.renderer.hits.length} hit zones, status "${document.getElementById('status').textContent}"`);
+  check('found a residential way on screen', !!target, target ? `way ${target.id}` : loaded);
   if (target) {
     await page.mouse.click(mapBox.x + target.x, mapBox.y + target.y);
     await new Promise(r => setTimeout(r, 300));
