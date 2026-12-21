@@ -39,9 +39,9 @@ export abstract class Entity {
   }
 
   /** Mark the entity deleted or undeleted. */
-  setDeletedState = (isDeleted: boolean): void => {
+  setDeletedState(isDeleted: boolean): void {
     this.deleted = isDeleted;
-  };
+  }
 
   /** Set a tag; a null value deletes it. */
   setTag(key: string, value: string | null, performAction: Perform): void {
@@ -108,7 +108,7 @@ export class Node extends Entity {
 
   /** Delete the node. */
   remove(performAction: Perform): void {
-    performAction(new DeleteNodeAction(this, this.setDeletedState));
+    performAction(new DeleteNodeAction(this, d => this.setDeletedState(d)));
   }
 
   /** A node is empty once deleted. */
@@ -164,7 +164,7 @@ export class Way extends Entity {
 
   /** Delete the way. */
   remove(performAction: Perform): void {
-    performAction(new DeleteWayAction(this, this.setDeletedState, this.nodes));
+    performAction(new DeleteWayAction(this, d => this.setDeletedState(d), this.nodes));
   }
 
   /** A way is empty once deleted or without nodes. */
@@ -223,18 +223,18 @@ export class Relation extends Entity {
   /** Remove an entity from the relation, or delete the relation if it is the only member (Potlatch 3 Relation.removeMember). */
   removeMember(entity: Entity, performAction: Perform): void {
     if (this.members.length > 1) performAction(new RemoveEntityFromRelationAction(this, entity, this.members));
-    else performAction(new DeleteRelationAction(this, this.setDeletedState));
+    else performAction(new DeleteRelationAction(this, d => this.setDeletedState(d)));
   }
 
   /** Remove the member at an index, or delete the relation if it is the only member. */
   removeMemberByIndex(index: number, performAction: Perform): void {
     if (this.members.length > 1) performAction(new RemoveMemberByIndexAction(this, this.members, index));
-    else performAction(new DeleteRelationAction(this, this.setDeletedState));
+    else performAction(new DeleteRelationAction(this, d => this.setDeletedState(d)));
   }
 
   /** Delete the relation. */
   remove(performAction: Perform): void {
-    performAction(new DeleteRelationAction(this, this.setDeletedState));
+    performAction(new DeleteRelationAction(this, d => this.setDeletedState(d)));
   }
 
   /** A relation is empty once deleted or without members. */
