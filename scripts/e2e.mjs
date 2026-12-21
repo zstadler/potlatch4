@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * End-to-end check of milestone 1 interactions in headless Chrome, with real mouse events:
+ * End-to-end check of interactions in headless Chrome, with real mouse and key events:
  * select a way by clicking it, pan by dragging, zoom with the wheel, and deselect by clicking empty map.
  * Then opens objects from the address as iD does, and checks that a lake larger than the view is filled.
  * Uses offline fixtures and recorded OSM API responses, so it needs no network. Exits non-zero on failure.
@@ -91,6 +91,35 @@ try {
   const cleared = await page.evaluate(() => window.p4.renderer.selection.selected === null);
   check('click on empty map deselects', !!empty && cleared);
   await page.screenshot({ path: 'screenshots/e2e-final.png' });
+
+  const poi = await page.evaluate(() => {
+    const { graph, renderer, view, undo } = window.p4;
+    for (const n of graph.nodes.values()) {
+      if (n.hasParentWays) continue;
+      const p = view.map.project([n.lon, n.lat]);
+      if (renderer.hitTest(p.x, p.y) !== n) continue;
+      n.remove(undo.addAction);
+      return { id: n.id, x: p.x, y: p.y };
+    }
+    return null;
+  });
+  const hitAt = () => page.evaluate(p => {
+    const { graph, renderer } = window.p4;
+    return { hit: renderer.hitTest(p.x, p.y) === graph.nodes.get(p.id), deleted: graph.nodes.get(p.id).deleted };
+  }, poi);
+  if (poi) await new Promise(r => setTimeout(r, 300));
+  const removed = poi && await hitAt();
+  check('a deleted POI is no longer drawn', !!removed && removed.deleted && !removed.hit, JSON.stringify({ poi, removed }));
+  await page.keyboard.press('z');
+  await new Promise(r => setTimeout(r, 300));
+  const undone = poi && await hitAt();
+  check('Z undoes the deletion, as in Potlatch 3', !!undone && !undone.deleted && undone.hit, JSON.stringify(undone));
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('Z');
+  await page.keyboard.up('Shift');
+  await new Promise(r => setTimeout(r, 300));
+  const redone = poi && await hitAt();
+  check('Shift+Z redoes it', !!redone && redone.deleted && !redone.hit, JSON.stringify(redone));
 
   /** Open `query` with recorded API data and wait until downloads have finished. */
   const open = async query => {

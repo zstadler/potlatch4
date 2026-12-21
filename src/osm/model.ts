@@ -1,3 +1,9 @@
+import {
+  AddMemberToRelationAction, AddNodeToWayAction, CreateEntityAction, DeleteNodeAction, DeleteRelationAction, DeleteWayAction,
+  MoveNodeAction, RemoveEntityFromRelationAction, RemoveMemberByIndexAction, RemoveNodeByIndexAction, RemoveNodeFromWayAction,
+  SetTagAction, type Perform
+} from './actions';
+
 export type Tags = Record<string, string>;
 export type EntityType = 'node' | 'way' | 'relation';
 
@@ -10,6 +16,10 @@ export abstract class Entity {
   tags: Tags;
   version: number;
   parents = new Set<Way | Relation>();
+  /** Changed since loaded, or new (Potlatch 3 Entity.isDirty). */
+  modified = false;
+  /** Deleted entities stay in the graph until saved, so that downloads do not bring them back. */
+  deleted = false;
 
   /** Create an entity with its id, tags and version. */
   constructor(id: number, tags: Tags = {}, version = 0) {
@@ -19,6 +29,33 @@ export abstract class Entity {
   }
 
   abstract get type(): EntityType;
+
+  /** Delete the entity. */
+  abstract remove(performAction: Perform): void;
+
+  /** Whether the entity is deleted or has nothing left in it (Potlatch 3 Entity.isEmpty). */
+  isEmpty(): boolean {
+    return false;
+  }
+
+  /** Mark the entity deleted or undeleted. */
+  setDeletedState = (isDeleted: boolean): void => {
+    this.deleted = isDeleted;
+  };
+
+  /** Set a tag; a null value deletes it. */
+  setTag(key: string, value: string | null, performAction: Perform): void {
+    performAction(new SetTagAction(this, key, value));
+  }
+
+  /** Remove the entity from its ways and relations, deleting those left empty (Potlatch 3 Entity.removeFromParents). */
+  removeFromParents(performAction: Perform): void {
+    for (const o of [...this.parents]) {
+      if (o instanceof Relation) o.removeMember(this, performAction);
+      else o.removeNode(this as unknown as Node, performAction);
+      if (o.isEmpty()) o.remove(performAction);
+    }
+  }
 
   /** MapCSS subject test: 'node', 'way', 'relation', and for ways also 'line' or 'area'. */
   isType(subject: string): boolean {
@@ -64,6 +101,21 @@ export class Node extends Entity {
 
   get type(): EntityType { return 'node'; }
 
+  /** Move the node. */
+  setLatLon(lat: number, lon: number, performAction: Perform): void {
+    performAction(new MoveNodeAction(this, lat, lon));
+  }
+
+  /** Delete the node. */
+  remove(performAction: Perform): void {
+    performAction(new DeleteNodeAction(this, this.setDeletedState));
+  }
+
+  /** A node is empty once deleted. */
+  override isEmpty(): boolean {
+    return this.deleted;
+  }
+
   /** Number of parent ways. */
   get numParentWays(): number {
     let n = 0;
@@ -82,6 +134,43 @@ export class Way extends Entity {
   nodes: Node[] = [];
 
   get type(): EntityType { return 'way'; }
+
+  /** Insert a node at an index, unless it would repeat the node next to it (Potlatch 3 Way.insertNode). */
+  insertNode(index: number, node: Node, performAction: Perform): void {
+    if (index > 0 && this.nodes[index - 1] === node) return;
+    if (index < this.nodes.length - 1 && this.nodes[index] === node) return;
+    performAction(new AddNodeToWayAction(this, node, this.nodes, index));
+  }
+
+  /** Add a node at the end, unless it is the last node already. */
+  appendNode(node: Node, performAction: Perform): void {
+    if (node !== this.nodes[this.nodes.length - 1]) performAction(new AddNodeToWayAction(this, node, this.nodes, -1));
+  }
+
+  /** Add a node at the start, unless it is the first node already. */
+  prependNode(node: Node, performAction: Perform): void {
+    if (node !== this.nodes[0]) performAction(new AddNodeToWayAction(this, node, this.nodes, 0));
+  }
+
+  /** Remove every occurrence of a node. */
+  removeNode(node: Node, performAction: Perform): void {
+    performAction(new RemoveNodeFromWayAction(this, node, this.nodes));
+  }
+
+  /** Remove the node at an index. */
+  removeNodeByIndex(index: number, performAction: Perform): void {
+    performAction(new RemoveNodeByIndexAction(this, this.nodes, index));
+  }
+
+  /** Delete the way. */
+  remove(performAction: Perform): void {
+    performAction(new DeleteWayAction(this, this.setDeletedState, this.nodes));
+  }
+
+  /** A way is empty once deleted or without nodes. */
+  override isEmpty(): boolean {
+    return this.deleted || this.nodes.length === 0;
+  }
 
   /** A way is an area if it is closed with more than two nodes (Potlatch 3 Way.isArea). */
   isArea(): boolean {
@@ -115,6 +204,43 @@ export class Relation extends Entity {
   }
 
   get type(): EntityType { return 'relation'; }
+
+  /** Index of the first membership of `entity`, or -1. */
+  findEntityMemberIndex(entity: Entity): number {
+    return this.members.findIndex(m => m.type === entity.type && m.ref === entity.id);
+  }
+
+  /** Insert a member at an index. */
+  insertMember(index: number, member: Member, performAction: Perform): void {
+    performAction(new AddMemberToRelationAction(this, index, member, this.members));
+  }
+
+  /** Add a member at the end. */
+  appendMember(member: Member, performAction: Perform): void {
+    performAction(new AddMemberToRelationAction(this, -1, member, this.members));
+  }
+
+  /** Remove an entity from the relation, or delete the relation if it is the only member (Potlatch 3 Relation.removeMember). */
+  removeMember(entity: Entity, performAction: Perform): void {
+    if (this.members.length > 1) performAction(new RemoveEntityFromRelationAction(this, entity, this.members));
+    else performAction(new DeleteRelationAction(this, this.setDeletedState));
+  }
+
+  /** Remove the member at an index, or delete the relation if it is the only member. */
+  removeMemberByIndex(index: number, performAction: Perform): void {
+    if (this.members.length > 1) performAction(new RemoveMemberByIndexAction(this, this.members, index));
+    else performAction(new DeleteRelationAction(this, this.setDeletedState));
+  }
+
+  /** Delete the relation. */
+  remove(performAction: Perform): void {
+    performAction(new DeleteRelationAction(this, this.setDeletedState));
+  }
+
+  /** A relation is empty once deleted or without members. */
+  override isEmpty(): boolean {
+    return this.deleted || this.members.length === 0;
+  }
 
   /** Whether `entity` is a member with role `role`. */
   hasMemberInRole(entity: Entity, role: string): boolean {
@@ -150,6 +276,8 @@ export class Graph {
   nodes = new Map<number, Node>();
   ways = new Map<number, Way>();
   relations = new Map<number, Relation>();
+  /** Ids for new entities count down from -1 (Potlatch 3 Connection.nextNegative). */
+  private negativeId = -1;
 
   /** Merge an OSM API JSON response into the graph. Entities already loaded are kept as they are. */
   loadJSON(json: { elements: JsonElement[] }): void {
@@ -184,7 +312,7 @@ export class Graph {
       }
     }
     for (const r of this.relations.values()) {
-      if (newRelations.includes(r)) continue;
+      if (newRelations.includes(r) || r.deleted) continue;
       for (const m of r.members) {
         const e = this.entity(m.type, m.ref);
         if (e && !e.parents.has(r)) e.parents.add(r);
@@ -194,12 +322,13 @@ export class Graph {
 
   /**
    * Drop ways that lie entirely outside a box, with their nodes unless other ways use them, and POIs
-   * outside it (Potlatch 3 Connection.purgeOutside). Entities in `keep` stay. Relations are kept.
+   * outside it (Potlatch 3 Connection.purgeOutside). Entities in `keep` stay, and so do modified ones and the ways
+   * with modified nodes. Relations are kept.
    */
   purgeOutside(boxes: { west: number; south: number; east: number; north: number }[], keep: Set<Entity> = new Set()): void {
     const inside = (n: Node) => boxes.some(b => n.lon >= b.west && n.lon <= b.east && n.lat >= b.south && n.lat <= b.north);
     for (const w of [...this.ways.values()]) {
-      if (keep.has(w)) continue;
+      if (keep.has(w) || w.modified || w.nodes.some(n => n.modified)) continue;
       const lons = w.nodes.map(n => n.lon);
       const lats = w.nodes.map(n => n.lat);
       if (w.nodes.length > 0 && boxes.some(b => Math.max(...lons) >= b.west && Math.min(...lons) <= b.east && Math.max(...lats) >= b.south && Math.min(...lats) <= b.north)) continue;
@@ -210,9 +339,34 @@ export class Graph {
       this.ways.delete(w.id);
     }
     for (const n of [...this.nodes.values()]) {
-      if (n.hasParentWays || keep.has(n)) continue;
+      if (n.hasParentWays || keep.has(n) || n.modified) continue;
       if (!inside(n)) this.removeNode(n);
     }
+  }
+
+  /** Create a node with a new id (Potlatch 3 Connection.createNode). */
+  createNode(tags: Tags, lat: number, lon: number, performAction: Perform): Node {
+    const node = new Node(this.negativeId--, lat, lon, tags);
+    performAction(new CreateEntityAction(node, () => this.nodes.set(node.id, node)));
+    return node;
+  }
+
+  /** Create a way with a new id (Potlatch 3 Connection.createWay). */
+  createWay(tags: Tags, nodes: Node[], performAction: Perform): Way {
+    const way = new Way(this.negativeId--, tags);
+    way.nodes = nodes.slice();
+    for (const n of nodes) n.parents.add(way);
+    performAction(new CreateEntityAction(way, () => this.ways.set(way.id, way)));
+    return way;
+  }
+
+  /** Create a relation with a new id (Potlatch 3 Connection.createRelation). */
+  createRelation(tags: Tags, members: Member[], performAction: Perform): Relation {
+    const relation = new Relation(this, this.negativeId--, tags);
+    relation.members = members.slice();
+    for (const m of members) this.entity(m.type, m.ref)?.parents.add(relation);
+    performAction(new CreateEntityAction(relation, () => this.relations.set(relation.id, relation)));
+    return relation;
   }
 
   /** Remove a node from the graph. */

@@ -2,6 +2,7 @@ import { apiKeyName, availableBackgrounds, BACKGROUNDS, defaultApiKey, INDEX_IDS
 import { MapView, ZOOM_OFFSET } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
 import { fetchEntity, fetchMap, type BBox } from './osm/api';
+import { UndoStack } from './osm/actions';
 import { Box, FetchSet } from './osm/fetchset';
 import { Entity, Graph, Node, Relation, Way } from './osm/model';
 import { Renderer } from './render/renderer';
@@ -51,6 +52,7 @@ const dimBox = document.getElementById('dim') as HTMLInputElement;
 
 const graph = new Graph();
 const renderer = new Renderer(graph);
+const undo = new UndoStack();
 const bgParam = hashParams.get('background') ?? params.get('background') ?? params.get('bg') ?? '';
 /** Backgrounds: the built-in ones, then the imagery index once loaded. */
 let backgrounds = BACKGROUNDS;
@@ -319,6 +321,15 @@ view.setDimming(dimBox.checked);
 const fullscreenButton = document.getElementById('fullscreen')!;
 fullscreenButton.hidden = !document.fullscreenEnabled;
 fullscreenButton.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+undo.onChange = () => {
+  renderer.invalidate();
+  view.redraw();
+};
+view.map.getCanvasContainer().addEventListener('keydown', e => {
+  if (e.keyCode !== 90 || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.shiftKey) undo.redo();
+  else undo.undo();
+});
 view.onSelect = entity => {
   showInfo(entity);
   updateHash();
@@ -367,7 +378,7 @@ const ready = (async () => {
 
 /** Test hook: resolves when the stylesheet and data are loaded and the map is idle. */
 (window as unknown as { p4: unknown }).p4 = {
-  view, graph, renderer,
+  view, graph, renderer, undo,
   ready: () => ready.then(() => new Promise<void>(resolve => {
     const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && view.drawn ? resolve() : setTimeout(check, 100));
     check();
