@@ -1001,9 +1001,10 @@ export class MergeWaysAction extends CompositeUndoableAction {
 /**
  * Split a way at a node index: a new way gets the nodes from there on, and the way's relations (except turn
  * restrictions whose via node is not in it). A turn restriction whose via node stays only in the new way loses the
- * old way (Potlatch 3 SplitWayAction). The new way goes before the old one when the nearest way member before it has
- * the old way's last node, or the nearest one after it has its first node; Potlatch 3 looks at every member, and so
- * puts it in the wrong place in a route that passes the way's ends again.
+ * old way (Potlatch 3 SplitWayAction). The new way goes before the old one when the route runs through the old way
+ * backwards: the nearest way member before it has its last node, or else the nearest one after it has its first node.
+ * Right after the same way, as in an out-and-back route, the direction is the opposite of that one's. Potlatch 3 looks
+ * at every member, and so puts the new way in the wrong place in a route that passes the way's ends again.
  */
 export class SplitWayAction extends CompositeUndoableAction {
   newWay: Way | null = null;
@@ -1034,19 +1035,25 @@ export class SplitWayAction extends CompositeUndoableAction {
         const via = viaNode(o.relation);
         if (via && !newWay.nodes.includes(via)) continue;
       }
-      const memberWay = (i: number) => {
-        const m = o.relation.members[i];
-        return m.type === 'way' ? graph(o.relation).ways.get(m.ref) : undefined;
+      const members = o.relation.members;
+      const first = way.nodes[0];
+      const last = way.nodes[way.nodes.length - 1];
+      const memberWay = (i: number) => members[i].type === 'way' ? graph(o.relation).ways.get(members[i].ref) : undefined;
+      const nearest = (position: number, step: number) => {
+        for (let i = position + step; i >= 0 && i < members.length; i += step) if (memberWay(i)) return i;
+        return -1;
       };
-      const nearest = (step: number) => {
-        for (let i = o.position + step; i >= 0 && i < o.relation.members.length; i += step) {
-          const w = memberWay(i);
-          if (w) return w;
-        }
-        return undefined;
+      const backwards = (position: number): boolean => {
+        const before = nearest(position, -1);
+        const prev = before === -1 ? undefined : memberWay(before);
+        if (prev === way) return !backwards(before);
+        if (prev?.nodes.includes(last) && !prev.nodes.includes(first)) return true;
+        if (prev?.nodes.includes(first)) return false;
+        const after = nearest(position, 1);
+        const next = after === -1 ? undefined : memberWay(after);
+        return !!next && next !== way && next.nodes.includes(first) && !next.nodes.includes(last);
       };
-      const backwards = !!nearest(-1)?.nodes.includes(way.nodes[way.nodes.length - 1]) || !!nearest(1)?.nodes.includes(way.nodes[0]);
-      o.relation.insertMember(backwards ? o.position : o.position + 1, { type: 'way', ref: newWay.id, role: o.role }, this.push);
+      o.relation.insertMember(backwards(o.position) ? o.position : o.position + 1, { type: 'way', ref: newWay.id, role: o.role }, this.push);
     }
     way.deleteNodesFrom(this.nodeIndex + 1, this.push);
     const kept = way.nodes.slice(0, this.nodeIndex + 1);
