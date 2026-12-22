@@ -148,6 +148,11 @@ export class UndoStack {
     this.onChange();
   };
 
+  /** The action that the next undo undoes. */
+  get lastAction(): UndoableAction | null {
+    return this.undoActions[this.undoActions.length - 1] ?? null;
+  }
+
   /** Whether there is an action to undo. */
   canUndo(): boolean {
     return this.undoActions.length > 0;
@@ -194,11 +199,16 @@ export class UndoStack {
     this.onChange();
   }
 
-  /** Undo the last action if it is of `type`, and passes `test` if given (Potlatch 3 MainUndoStack.undoIfAction). */
+  /**
+   * Undo the last action if it is of `type`, and passes `test` if given, and drop it, so that redo cannot bring back
+   * what was cancelled (Potlatch 3 MainUndoStack.undoIfAction keeps it for redo).
+   */
   undoIfAction<T extends UndoableAction>(type: abstract new (...args: never[]) => T, test: (action: T) => boolean = () => true): boolean {
     const last = this.undoActions[this.undoActions.length - 1];
     if (!(last instanceof type) || !test(last)) return false;
+    const redoDepth = this.redoActions.length;
     this.undo();
+    this.redoActions.length = redoDepth;
     return true;
   }
 }

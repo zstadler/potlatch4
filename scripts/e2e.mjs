@@ -327,6 +327,12 @@ try {
   await key('o');
   e = await edit();
   check('O right after starting a way changes nothing, where Potlatch 3 deletes the way', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0].length === 1, JSON.stringify(e));
+  await key('z');
+  e = await edit();
+  check('Z right after starting a way takes it back', e.state === 'NoSelection' && e.ways.length === 0 && e.nodes === 0, JSON.stringify(e));
+  await key('Z', true);
+  e = await edit();
+  check('Shift+Z then brings it back and continues drawing it, as before the undo', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0].length === 1, JSON.stringify(e));
   await click(b);
   await click(c);
   await key('Enter');
@@ -471,7 +477,8 @@ try {
   await key('Escape');
   await p.mouse.up();
   await frame();
-  check('Esc while dragging a node puts it back', JSON.stringify(await pos(n1)) === JSON.stringify(p1));
+  const escaped = await p.evaluate(n => ({ modified: window.p4.graph.nodes.get(n).modified, undo: window.p4.undo.canUndo() }), n1);
+  check('Esc while dragging a node puts it back, unmodified and with nothing to undo', JSON.stringify(await pos(n1)) === JSON.stringify(p1) && !escaped.modified && !escaped.undo, JSON.stringify(escaped));
 
   await p.evaluate(() => window.p4.controller.select([]));
   await frame();
@@ -582,6 +589,9 @@ try {
   await key('Escape');
   e = await edit();
   check('Esc right after starting a way from a node leaves nothing to undo', e.state === 'NoSelection' && e.ways.length === 0 && !(await p.evaluate(() => window.p4.undo.canUndo())), JSON.stringify(e));
+  await key('Z', true);
+  e = await edit();
+  check('and nothing to redo, so Shift+Z cannot bring back a way of one node, where Potlatch 3 does', e.ways.length === 0, JSON.stringify(e));
 
   await selectWay(way);
   await click(s2, ['Shift']);
@@ -599,6 +609,99 @@ try {
   await key('Delete', true);
   const kept = await p.evaluate(n => window.p4.graph.nodes.get(n).deleted, nodes0[2]);
   check('deleting the old way then keeps the node the new way uses, so the upload has no missing node', !kept);
+  await p.close();
+
+  /**
+   * Press Z and Shift+Z in every order of up to three of each at every point of the undo history, as the keyboard
+   * does, and return the orders after which the data or the undo history differ from before. An order that reaches
+   * either end of the history is undone again and skipped.
+   */
+  const balancedUndoRedo = () => p.evaluate(async () => {
+    const { graph, undo } = window.p4;
+    const stacks = undo;
+    const depths = () => [stacks.undoActions.length, stacks.redoActions.length];
+    const press = async shift => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: shift ? 'Z' : 'z', code: 'KeyZ', keyCode: 90, shiftKey: shift, bubbles: true, cancelable: true }));
+      await null;
+    };
+    const parents = e => [...e.parents].map(x => `${x.type}${x.id}`).sort();
+    const tags = t => Object.entries(t).sort();
+    const state = () => JSON.stringify({
+      nodes: [...graph.nodes.values()].map(n => [n.id, n.lat, n.lon, tags(n.tags), n.modified, n.deleted, parents(n)]),
+      ways: [...graph.ways.values()].map(w => [w.id, w.nodes.map(n => n.id), tags(w.tags), w.modified, w.deleted, parents(w)]),
+      relations: [...graph.relations.values()].map(r => [r.id, r.members, tags(r.tags), r.modified, r.deleted, parents(r)]),
+      depths: depths()
+    });
+    const orders = [];
+    const add = (o, u, r) => {
+      if (u === 0 && r === 0) orders.push(o);
+      if (u > 0) add(`${o}u`, u - 1, r);
+      if (r > 0) add(`${o}r`, u, r - 1);
+    };
+    for (let n = 1; n <= 3; n++) add('', n, n);
+    const top = state();
+    const failed = [];
+    let tested = 0;
+    let position = 0;
+    for (;;) {
+      const before = state();
+      for (const order of orders) {
+        const done = [];
+        for (const step of order) {
+          const d = depths().join();
+          await press(step === 'r');
+          if (depths().join() === d) break;
+          done.push(step);
+        }
+        if (done.length < order.length) {
+          for (const step of done.reverse()) await press(step === 'u');
+          continue;
+        }
+        tested++;
+        if (state() !== before) failed.push(`${position}:${order}`);
+      }
+      const d = depths()[0];
+      if (d === 0) break;
+      await press(false);
+      if (depths()[0] === d) break;
+      position++;
+    }
+    while (stacks.redoActions.length > 0) await press(true);
+    return { tested, positions: position + 1, failed, backAtTop: state() === top };
+  });
+
+  await openAt(jlat, jlon);
+  await selectWay(way);
+  await click(await at(nodes0[1]));
+  await key('x');
+  const rest = (await edit()).wayIds[0];
+  const g1 = await at(nodes0[0]);
+  await hover(g1);
+  await p.mouse.down();
+  for (let i = 1; i <= 5; i++) await p.mouse.move(box.x + g1.x + i * 6, box.y + g1.y - i * 4);
+  await p.mouse.up();
+  await frame();
+  await click(await at(nodes0[0]), ['Shift']);
+  const f1 = await freeNear({ x: g1.x - 60, y: g1.y + 60 });
+  await click(f1);
+  await click(await onWay(rest));
+  await key('Enter');
+  const spot = await freeNear({ x: f1.x - 80, y: f1.y });
+  await click(spot);
+  await click(spot);
+  await key('Escape');
+  await click(await freeNear({ x: spot.x, y: spot.y + 80 }));
+  await click(await freeNear({ x: spot.x + 60, y: spot.y + 80 }));
+  await key('Enter');
+  await key('v');
+  const drawn = (await edit()).wayIds;
+  await key('Delete', true);
+  let pairs = await balancedUndoRedo();
+  check('after drawing, splitting, dragging, joining, adding a POI, reversing and deleting, every order of up to three Z and as many Shift+Z changes nothing', pairs.failed.length === 0 && pairs.backAtTop && pairs.tested > 100, JSON.stringify({ ...pairs, drawn }));
+  await click(await freeNear({ x: 900, y: 600 }));
+  await click(await freeNear({ x: 960, y: 600 }));
+  pairs = await balancedUndoRedo();
+  check('so does it in the middle of drawing a way', pairs.failed.length === 0 && pairs.backAtTop && pairs.tested > 100, JSON.stringify(pairs));
   await p.close();
 
   await openAt(31.7770, 35.2165);
@@ -651,9 +754,9 @@ try {
   const rejoined = await p.evaluate(c => {
     const { graph } = window.p4;
     const shared = graph.ways.get(c.wa).nodes.filter(n => n.parents.has(graph.ways.get(c.wb)));
-    return { shared: shared.map(n => n.id), old: graph.nodes.get(c.node).deleted };
+    return { shared: shared.map(n => n.id), old: graph.nodes.get(c.node).deleted, live: [...graph.nodes.values()].filter(n => n.id < 0 && !n.deleted).length };
   }, cross);
-  check('J merges the node into the node at the same place, which stays, as in Potlatch 3', rejoined.shared.length === 1 && rejoined.shared[0] < 0 && rejoined.old, JSON.stringify(rejoined));
+  check('J merges the node and the node at the same place into the older one, which Potlatch 3 deletes', rejoined.shared.join() === String(cross.node) && !rejoined.old && rejoined.live === 0, JSON.stringify(rejoined));
   await p.close();
 
   const [wa, wb] = [4719649, 44281088];
@@ -670,6 +773,17 @@ try {
   check('J merges the selected ways into the older one, and says so', !merged.a && merged.b && merged.state === 'SelectedWay' && merged.status.startsWith('2 ways merged'), JSON.stringify(merged));
   await key('z');
   check('Z splits them again', !(await p.evaluate(b => window.p4.graph.ways.get(b).deleted, wb)));
+  const endNode = 30054882;
+  await selectWay(wa);
+  await click(await at(endNode), ['Shift']);
+  await click(await freeNear({ x: (await at(endNode)).x + 60, y: (await at(endNode)).y + 60 }));
+  await key('Enter');
+  const fresh = (await edit()).wayIds[0];
+  await selectWay(wa);
+  await click(await onWay(fresh), ['Control']);
+  await key('j');
+  const survivor = await p.evaluate(([a, f]) => ({ old: window.p4.graph.ways.get(a).deleted, fresh: window.p4.graph.ways.get(f).deleted }), [wa, fresh]);
+  check('J merges a new way into the way already in OSM, which Potlatch 3 deletes when it is selected first', !survivor.old && survivor.fresh, JSON.stringify({ fresh, survivor }));
   await p.close();
 
   const member = await openFound(() => {

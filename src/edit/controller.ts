@@ -38,6 +38,15 @@ function ctrl(e: { ctrlKey: boolean; metaKey?: boolean }): boolean {
   return e.ctrlKey || !!e.metaKey;
 }
 
+/**
+ * Whether `a` is older than `b`: already in OSM with a lower id, or created earlier here. JOSM and iD keep the older
+ * one when merging.
+ */
+function isOlder(a: Entity, b: Entity): boolean {
+  if (a.id > 0 !== b.id > 0) return a.id > 0;
+  return Math.abs(a.id) < Math.abs(b.id);
+}
+
 /** Potlatch 3's "focus" of a mouse event: a node's first way, else the node or the way itself (ControllerState.getTopLevelFocusEntity). */
 function focusOf(entity: Entity | null): Entity | null {
   if (entity instanceof Node) return entity.parentWays[0] ?? entity;
@@ -253,12 +262,21 @@ export abstract class ControllerState {
     return this.controller.undo.addAction;
   }
 
-  /** Keys that work in most states (Potlatch 3 ControllerState.sharedKeyboardEvents). */
+  /**
+   * Keys that work in most states (Potlatch 3 ControllerState.sharedKeyboardEvents). A redo that brings back a way
+   * just begun continues drawing it, as before its undo.
+   */
   protected sharedKeyboardEvents(event: KeyboardEvent): ControllerState | null {
     if (event.keyCode !== 90 || ctrl(event) || event.altKey) return null;
-    if (event.shiftKey) this.controller.undo.redo();
-    else this.controller.undo.undo();
-    return this;
+    const undo = this.controller.undo;
+    if (!event.shiftKey) {
+      undo.undo();
+      return this;
+    }
+    undo.redo();
+    const last = undo.lastAction;
+    const way = last instanceof BeginWayAction ? last.way : last instanceof CreateEntityAction && last.entity instanceof Way ? last.entity : null;
+    return way && !way.deleted && way.nodes.length === 1 ? new DrawWay(way, true, false) : this;
   }
 
   /** Mouse behaviour common to most states (Potlatch 3 ControllerState.sharedMouseEvents). */
@@ -411,13 +429,14 @@ abstract class SelectedNode extends ControllerState {
     return this;
   }
 
-  /** Merge the selected node into `n`, then select the merged node. */
+  /** Merge the selected node and `n` into the older of them, where Potlatch 3 keeps `n`, then select the merged node. */
   private doMergeNodes(n: Node): ControllerState {
     const node = this.selectedNode;
-    const action = new MergeNodesAction(n, node, [...n.parentWays, ...node.parentWays]);
+    const keep = isOlder(node, n) ? node : n;
+    const action = new MergeNodesAction(keep, keep === n ? node : n, [...n.parentWays, ...node.parentWays]);
     this.controller.undo.addAction(action);
     this.controller.onAlert(action.tagsMerged ? 'Nodes merged: check conflicting tags' : 'Nodes merged');
-    return this.controller.findStateForSelection([n.deleted ? node : n]);
+    return this.controller.findStateForSelection([keep]);
   }
 }
 
@@ -706,7 +725,8 @@ export class SelectedMultiple extends ControllerState {
 
 /**
  * Find two ways in `waylist` that share an end node, take the one to be deleted out of the list, and return the merge.
- * The way with the lower positive id is kept (Potlatch 3 SelectedMultiple.tryMerge).
+ * The older way is kept, where Potlatch 3 can keep a new way and delete one already in OSM (Potlatch 3
+ * SelectedMultiple.tryMerge).
  */
 function tryMerge(waylist: Way[]): MergeWaysAction | null {
   for (let i = 0; i < waylist.length; i++) {
@@ -715,7 +735,7 @@ function tryMerge(waylist: Way[]): MergeWaysAction | null {
       let way1: Way;
       let way2: Way;
       let del: number;
-      if (waylist[i].id < waylist[j].id && waylist[i].id >= 0) {
+      if (isOlder(waylist[i], waylist[j])) {
         way1 = waylist[i];
         way2 = waylist[j];
         del = j;
@@ -771,10 +791,21 @@ export class DragWayNode extends ControllerState {
     return this.parentWay;
   }
 
-  /** Drag on mouse moves; on mouse up, select the node, or start a way from it with Shift. */
+  /**
+   * Drag on mouse moves; on mouse up, select the node, or start a way from it with Shift. The drag is one undo step,
+   * where Potlatch 3 adds one for each second of dragging.
+   */
   override processMouseEvent(event: MapMouseEvent, _entity: Entity | null): ControllerState {
     if (event.type === 'up') {
-      if (this.dragstate === 'dragging') return new SelectedWayNode(this.parentWay, this.draggingIndex);
+      if (this.dragstate === 'dragging') {
+        const node = this.draggingNode;
+        const lat = node.lat;
+        const lon = node.lon;
+        node.lat = this.originalLat;
+        node.lon = this.originalLon;
+        node.setLatLon(lat, lon, this.addAction);
+        return new SelectedWayNode(this.parentWay, this.draggingIndex);
+      }
       if (event.shiftKey && !this.isNew) return new DrawWay(this.controller.graph.createWay({}, [this.draggingNode], this.addAction), true, false);
       if (event.shiftKey && this.isNew) return new SelectedWayNode(this.parentWay, this.draggingIndex);
       this.dragstate = 'notDragging';
@@ -784,15 +815,18 @@ export class DragWayNode extends ControllerState {
       if (this.dragstate === 'notMoved' && Math.abs(this.down.x - event.x) < DRAG_TOLERANCE && Math.abs(this.down.y - event.y) < DRAG_TOLERANCE) return this;
       if (this.dragstate === 'notMoved') this.controller.startDrag(this.draggingNode.parentWays);
       this.dragstate = 'dragging';
-      this.draggingNode.setLatLon(event.lat, event.lon, this.addAction);
+      this.draggingNode.lat = event.lat;
+      this.draggingNode.lon = event.lon;
+      this.controller.map.redrawDrag();
     }
     return this;
   }
 
-  /** Esc puts the node back. */
+  /** Esc puts the node back, leaving nothing to undo. */
   override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     if (event.code === 'Escape') {
-      this.draggingNode.setLatLon(this.originalLat, this.originalLon, this.addAction);
+      this.draggingNode.lat = this.originalLat;
+      this.draggingNode.lon = this.originalLon;
       return new SelectedWayNode(this.parentWay, this.draggingIndex);
     }
     return null;
