@@ -1,0 +1,1153 @@
+import {
+  BeginWayAction, CompositeUndoableAction, CreateEntityAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
+  ReplaceNodeWithNewAction, SplitWayAction, UndoStack, UnjoinNodeAction, type Perform
+} from '../osm/actions';
+import { Entity, Graph, Node, Relation, Way } from '../osm/model';
+import type { Renderer } from '../render/renderer';
+
+/** A mouse event on the map, in map pixels and degrees (Potlatch 3 MouseEvent with localX/localY). */
+export interface MapMouseEvent {
+  type: 'down' | 'up' | 'move';
+  x: number;
+  y: number;
+  lat: number;
+  lon: number;
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+}
+
+/** What the controller needs from the map view. */
+export interface EditorMap {
+  /** Map pixels to lat/lon. */
+  toLatLon(x: number, y: number): { lat: number; lon: number };
+  /** Lat/lon to map pixels. */
+  toPoint(lat: number, lon: number): { x: number; y: number };
+  /** Visible bounds in degrees. */
+  bounds(): { west: number; south: number; east: number; north: number };
+  /** Centre the map on lat/lon. */
+  panTo(lat: number, lon: number): void;
+  /** Redraw the data. */
+  redraw(): void;
+  /** Redraw the drawing layer above the data, such as the line being drawn. */
+  redrawDrag(): void;
+}
+
+/** Ctrl+click on a Mac is a right click, so Cmd does there what Ctrl does elsewhere. */
+function ctrl(e: { ctrlKey: boolean; metaKey?: boolean }): boolean {
+  return e.ctrlKey || !!e.metaKey;
+}
+
+/**
+ * Whether `a` is older than `b`: already in OSM with a lower id, or created earlier here. JOSM and iD keep the older
+ * one when merging.
+ */
+function isOlder(a: Entity, b: Entity): boolean {
+  if (a.id > 0 !== b.id > 0) return a.id > 0;
+  return Math.abs(a.id) < Math.abs(b.id);
+}
+
+/** Potlatch 3's "focus" of a mouse event: a node's first way, else the node or the way itself (ControllerState.getTopLevelFocusEntity). */
+function focusOf(entity: Entity | null): Entity | null {
+  if (entity instanceof Node) return entity.parentWays[0] ?? entity;
+  return entity instanceof Way ? entity : null;
+}
+
+/**
+ * The editing controller: it passes mouse and key events to the current state, which acts on them and returns the
+ * next state (Potlatch 3 EditController).
+ */
+export class EditController {
+  state: ControllerState;
+  graph: Graph;
+  undo: UndoStack;
+  renderer: Renderer;
+  map: EditorMap;
+  /** Called when the selection changes, with the selected entities. */
+  onSelectionChange: (selection: Entity[]) => void = () => {};
+  /** Called with a short message for the user, as Potlatch 3's alerts. */
+  onAlert: (message: string) => void = () => {};
+  /** The last mouse position, for keys that act at the mouse (Potlatch 3 layer.mouseX/mouseY). */
+  mouse = { x: 0, y: 0 };
+
+  /** Create the controller with nothing selected. */
+  constructor(graph: Graph, undo: UndoStack, renderer: Renderer, map: EditorMap) {
+    this.graph = graph;
+    this.undo = undo;
+    this.renderer = renderer;
+    this.map = map;
+    this.state = new NoSelection();
+    this.state.controller = this;
+  }
+
+  /** Make `newState` current, leaving the old one (Potlatch 3 EditController.setState). */
+  setState(newState: ControllerState): void {
+    if (newState === this.state) return;
+    this.state.exitState(newState);
+    newState.controller = this;
+    this.state = newState;
+    newState.enterState();
+    this.showSelection();
+  }
+
+  /** The state for selecting `sel` (Potlatch 3 EditController.findStateForSelection). */
+  findStateForSelection(sel: Entity[]): ControllerState {
+    if (sel.length === 0) return new NoSelection();
+    if (sel.length > 1) return new SelectedMultiple(sel);
+    const e = sel[0];
+    if (e instanceof Way) return new SelectedWay(e);
+    if (e instanceof Node && e.hasParentWays) return new SelectedWayNode(e.parentWays[0], e.parentWays[0].nodes.indexOf(e));
+    if (e instanceof Node) return new SelectedPOINode(e);
+    return new SelectedRelation(e as Relation);
+  }
+
+  /** Select `sel`, as a click or the address does. */
+  select(sel: Entity[]): void {
+    this.setState(this.findStateForSelection(sel));
+  }
+
+  /** Pass a mouse event to the current state. */
+  mouseEvent(e: MapMouseEvent, entity: Entity | null): void {
+    this.mouse = { x: e.x, y: e.y };
+    this.setState(this.state.processMouseEvent(e, entity));
+  }
+
+  /** Pass a key press to the current state; returns whether the state used it. */
+  keyEvent(e: KeyboardEvent): boolean {
+    const next = this.state.processKeyboardEvent(e);
+    if (next) this.setState(next);
+    return next !== null;
+  }
+
+  /** Show the current state's selection on the map, and report it. */
+  showSelection(): void {
+    const s = this.state;
+    const sel = this.renderer.selection;
+    sel.selected = s.selection[0] ?? null;
+    sel.multiple = s.selection.slice(1);
+    sel.way = s.shownWay;
+    sel.hoverWay = s.hoverWay;
+    this.map.redraw();
+    this.map.redrawDrag();
+    this.onSelectionChange(s.selection);
+  }
+
+  /**
+   * Draw `entities`, with the nodes of their ways, on the drag layer until `endDrag`, so that each mouse move redraws
+   * only them.
+   */
+  startDrag(entities: Entity[]): void {
+    const dragged = this.renderer.dragged;
+    for (const e of entities) {
+      dragged.add(e);
+      if (e instanceof Way) for (const n of e.nodes) dragged.add(n);
+    }
+    this.map.redraw();
+  }
+
+  /** Draw the dragged entities with the others again. */
+  endDrag(): void {
+    if (this.renderer.dragged.size === 0) return;
+    this.renderer.dragged.clear();
+    this.renderer.dragOffset = { x: 0, y: 0 };
+    this.map.redraw();
+    this.map.redrawDrag();
+  }
+
+  /** The lat/lon at the last mouse position. */
+  mouseLatLon(): { lat: number; lon: number } {
+    return this.map.toLatLon(this.mouse.x, this.mouse.y);
+  }
+
+  /** Create a node, for actions that make nodes. */
+  createNode = (tags: Record<string, string>, lat: number, lon: number, performAction: Perform): Node => this.graph.createNode(tags, lat, lon, performAction);
+
+  /** Pan the map to lat/lon if it is off screen (Potlatch 3 Map.scrollIfNeeded). */
+  scrollIfNeeded(lat: number, lon: number): void {
+    const b = this.map.bounds();
+    if (lat > b.north || lat < b.south || lon < b.west || lon > b.east) this.map.panTo(lat, lon);
+  }
+
+  /** Whether a node is on screen (Potlatch 3 Node.within with the map edges). */
+  onScreen(n: Node): boolean {
+    const b = this.map.bounds();
+    return !n.deleted && n.lon >= b.west && n.lon <= b.east && n.lat >= b.south && n.lat <= b.north;
+  }
+
+  /**
+   * Insert a node into `way` at lat/lon, or move the way's node next to it when the point is close to it
+   * (Potlatch 3 Way.insertNodeOrMoveExisting). A point before the first node moves that node, where Potlatch 3 fails.
+   */
+  insertNodeOrMoveExisting(way: Way, lat: number, lon: number, performAction: Perform): void {
+    const q = { x: lon, y: latp(lat) };
+    let dist = Infinity;
+    let index = 1;
+    let u = 0;
+    for (let i = 1; i < way.nodes.length; i++) {
+      const a = { x: way.nodes[i - 1].lon, y: way.nodes[i - 1].latp };
+      const b = { x: way.nodes[i].lon, y: way.nodes[i].latp };
+      const dab = { x: a.x - b.x, y: a.y - b.y };
+      const daq = { x: a.x - q.x, y: a.y - q.y };
+      const dbq = { x: b.x - q.x, y: b.y - q.y };
+      const inv = 1 / (dab.x ** 2 + dab.y ** 2);
+      const t = (dab.x * daq.x + dab.y * daq.y) * inv;
+      if (t < 0) continue;
+      const d = t <= 1 ? (dab.x * dbq.y - dab.y * dbq.x) ** 2 * inv : dbq.x ** 2 + dbq.y ** 2;
+      if (d < dist) {
+        dist = d;
+        index = i;
+        u = t;
+      }
+    }
+    if (u < 0.15) way.nodes[index - 1].setLatLon(lat, lon, performAction);
+    else if (u > 0.85) way.nodes[index].setLatLon(lat, lon, performAction);
+    else way.insertNode(index, this.createNode({}, lat, lon, performAction), performAction);
+  }
+}
+
+/** Latitude in Mercator projection. */
+function latp(lat: number): number {
+  return 180 / Math.PI * Math.log(Math.tan(Math.PI / 4 + lat * (Math.PI / 180) / 2));
+}
+
+/**
+ * A state of the controller, such as "way selected" or "drawing a way". It handles mouse and key events and returns
+ * the next state (Potlatch 3 ControllerState).
+ */
+export abstract class ControllerState {
+  controller!: EditController;
+  selection: Entity[] = [];
+
+  /** Act on a mouse event over `entity` (or over nothing) and return the next state. */
+  processMouseEvent(_event: MapMouseEvent, _entity: Entity | null): ControllerState {
+    return this;
+  }
+
+  /** Act on a key press and return the next state, or null for a key that this state does not use. */
+  processKeyboardEvent(_event: KeyboardEvent): ControllerState | null {
+    return null;
+  }
+
+  /** Called when the state becomes current. */
+  enterState(): void {}
+
+  /** Called when another state replaces this one. */
+  exitState(_newState: ControllerState): void {}
+
+  /** The first selected entity. */
+  get firstSelected(): Entity | null {
+    return this.selection[0] ?? null;
+  }
+
+  /** The way that is selected, or whose node is selected. */
+  get selectedWay(): Way | null {
+    return this.firstSelected instanceof Way ? this.firstSelected : null;
+  }
+
+  /** The way whose nodes are shown. */
+  get shownWay(): Way | null {
+    return this.selectedWay;
+  }
+
+  /** A way whose nodes are shown while hovering. */
+  get hoverWay(): Way | null {
+    return null;
+  }
+
+  /** Draw on the layer above the data, such as the line being drawn. */
+  drawDrag(_ctx: CanvasRenderingContext2D): void {}
+
+  /** The undo stack's perform function. */
+  protected get addAction(): Perform {
+    return this.controller.undo.addAction;
+  }
+
+  /**
+   * Keys that work in most states (Potlatch 3 ControllerState.sharedKeyboardEvents). A redo that brings back a way
+   * just begun continues drawing it, as before its undo.
+   */
+  protected sharedKeyboardEvents(event: KeyboardEvent): ControllerState | null {
+    if (event.keyCode !== 90 || ctrl(event) || event.altKey) return null;
+    const undo = this.controller.undo;
+    if (!event.shiftKey) {
+      undo.undo();
+      return this;
+    }
+    undo.redo();
+    const last = undo.lastAction;
+    const way = last instanceof BeginWayAction ? last.way : last instanceof CreateEntityAction && last.entity instanceof Way ? last.entity : null;
+    return way && !way.deleted && way.nodes.length === 1 ? new DrawWay(way, true, false) : this;
+  }
+
+  /** Mouse behaviour common to most states (Potlatch 3 ControllerState.sharedMouseEvents). */
+  protected sharedMouseEvents(event: MapMouseEvent, entity: Entity | null): ControllerState | null {
+    const focus = focusOf(entity);
+    if (event.type === 'down') {
+      const way = this.selectedWay;
+      if (entity instanceof Node && way && entity.parents.has(way)) return new DragWayNode(way, way.nodes.indexOf(entity), event, false);
+      if (entity && this.selection.includes(entity)) return new DragSelection(this.selection, event);
+      if (entity) return this.controller.findStateForSelection([entity]);
+    } else if (event.type === 'up' && focus === null && !ctrl(event)) {
+      return this instanceof NoSelection ? null : new NoSelection();
+    }
+    return null;
+  }
+}
+
+/** Nothing selected: a click on empty map starts a way (Potlatch 3 NoSelection). */
+export class NoSelection extends ControllerState {
+  /** Start a new way with a click on empty map. */
+  override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
+    const cs = this.sharedMouseEvents(event, entity);
+    if (cs) return cs;
+    if (event.type === 'up' && focusOf(entity) === null) {
+      const begin = new BeginWayAction();
+      const startNode = this.controller.graph.createNode({}, event.lat, event.lon, begin.push);
+      const way = this.controller.graph.createWay({}, [startNode], begin.push);
+      begin.way = way;
+      this.controller.undo.addAction(begin);
+      return new DrawWay(way, true, false);
+    }
+    return this;
+  }
+
+  /** Shared keys only. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    return this.sharedKeyboardEvents(event);
+  }
+}
+
+/** A way is selected (Potlatch 3 SelectedWay). */
+export class SelectedWay extends ControllerState {
+  protected initWay: Way;
+  private clicked: { x: number; y: number } | null;
+  private wayList: Way[] | null;
+  private initIndex: number;
+
+  /** Select `way`; `point` and `ways` let "/" cycle through the ways at the clicked point. */
+  constructor(way: Way, point: { x: number; y: number } | null = null, ways: Way[] | null = null, index = 0) {
+    super();
+    this.initWay = way;
+    this.clicked = point;
+    this.wayList = ways;
+    this.initIndex = index;
+  }
+
+  /** Start a way from a node (Shift), insert a node (Shift), or add to the selection (Ctrl). */
+  override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
+    if (event.type === 'move') return this;
+    const way = this.initWay;
+    const focus = focusOf(entity);
+    if (event.type === 'down' && entity instanceof Node && entity.parents.has(way) && event.shiftKey) {
+      return new DrawWay(this.controller.graph.createWay({}, [entity], this.addAction), true, false);
+    } else if (event.type === 'down' && entity instanceof Way && focus === way && event.shiftKey) {
+      return new DragWayNode(way, -1, event, true);
+    } else if (event.type === 'down' && entity instanceof Node && focus !== way && event.shiftKey) {
+      way.insertNodeAtClosestPosition(entity, false, this.addAction);
+      return this;
+    } else if (event.type === 'down' && ctrl(event) && !event.altKey && entity && entity !== way) {
+      return new SelectedMultiple([way, entity]);
+    } else if (event.type === 'up' && focus === way) {
+      return this;
+    }
+    return this.sharedMouseEvents(event, entity) ?? this;
+  }
+
+  /** "/" cycles ways, Shift+Delete deletes, N goes to the other end, V reverses, "," and "." select a node. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    switch (event.code) {
+      case 'Slash': return this.cycleWays();
+      case 'Comma':
+      case 'Period': return new SelectedWayNode(this.initWay, this.initIndex);
+      case 'Backspace':
+      case 'Delete': if (event.shiftKey) return this.deleteWay(); break;
+    }
+    switch (event.keyCode) {
+      case 78: this.otherEnd(); return this;
+      case 86: this.initWay.reverseNodes(this.addAction); return this;
+    }
+    return this.sharedKeyboardEvents(event);
+  }
+
+  /** Select the next way at the clicked point. */
+  private cycleWays(): ControllerState {
+    if (!this.clicked || (this.wayList && this.wayList.length < 2)) return this;
+    let list = this.wayList ?? [this.initWay, ...this.controller.renderer.waysAt(this.clicked.x, this.clicked.y, this.initWay)];
+    list = [...list.slice(1), list[0]];
+    const index = list[0].nodes.indexOf(this.initWay.nodes[this.initIndex]);
+    return new SelectedWay(list[0], this.clicked, list, index);
+  }
+
+  /** Delete the selected way. */
+  deleteWay(): ControllerState {
+    this.initWay.remove(this.addAction);
+    return new NoSelection();
+  }
+
+  /** Show the end of the way that is off screen, else its first node. */
+  otherEnd(): void {
+    const way = this.initWay;
+    const n = this.controller.onScreen(way.nodes[0]) ? way.nodes[way.nodes.length - 1] : way.nodes[0];
+    this.controller.scrollIfNeeded(n.lat, n.lon);
+  }
+
+  /** Select the way. */
+  override enterState(): void {
+    this.selection = [this.initWay];
+  }
+}
+
+/** Joining a selected node to what is under it, for way nodes and POIs (Potlatch 3 SelectedNode). */
+abstract class SelectedNode extends ControllerState {
+  /** The selected node. */
+  get selectedNode(): Node {
+    return this.firstSelected as Node;
+  }
+
+  /**
+   * Merge the node with a POI within 10 pixels, else with a node of a way under it within 10 pixels, else add it to
+   * the ways under it.
+   */
+  join(): ControllerState {
+    const node = this.selectedNode;
+    const c = this.controller;
+    const p = c.map.toPoint(node.lat, node.lon);
+    for (const n of c.graph.nodes.values()) {
+      if (n.deleted || n.hasParentWays || n === node || (this.selectedWay && n.parents.has(this.selectedWay))) continue;
+      const q = c.map.toPoint(n.lat, n.lon);
+      if (Math.abs(q.x - p.x) <= 10 && Math.abs(q.y - p.y) <= 10) return this.doMergeNodes(n);
+    }
+    const ways = c.renderer.waysAt(p.x, p.y, this.selectedWay);
+    for (const w of ways) {
+      for (const n of w.nodes) {
+        const q = c.map.toPoint(n.lat, n.lon);
+        if (n !== node && Math.abs(q.x - p.x) + Math.abs(q.y - p.y) < 10) return this.doMergeNodes(n);
+      }
+    }
+    const dupes = c.graph.nodesAtPosition(node.lat, node.lon).filter(n => n !== node);
+    if (dupes.length > 0 || ways.length > 0) c.undo.addAction(new JoinNodeAction(node, dupes, ways));
+    return this;
+  }
+
+  /** Merge the selected node and `n` into the older of them, where Potlatch 3 keeps `n`, then select the merged node. */
+  private doMergeNodes(n: Node): ControllerState {
+    const node = this.selectedNode;
+    const keep = isOlder(node, n) ? node : n;
+    const action = new MergeNodesAction(keep, keep === n ? node : n, [...n.parentWays, ...node.parentWays]);
+    this.controller.undo.addAction(action);
+    this.controller.onAlert(action.tagsMerged ? 'Nodes merged: check conflicting tags' : 'Nodes merged');
+    return this.controller.findStateForSelection([keep]);
+  }
+}
+
+/** A node of a way is selected (Potlatch 3 SelectedWayNode). */
+export class SelectedWayNode extends SelectedNode {
+  private parentWay: Way;
+  private initIndex: number;
+  private selectedIndex: number;
+
+  /** Select the node at `index` of `way`. */
+  constructor(way: Way, index: number) {
+    super();
+    this.parentWay = way;
+    this.initIndex = index;
+    this.selectedIndex = index;
+  }
+
+  /** The way of the selected node. */
+  override get selectedWay(): Way {
+    return this.parentWay;
+  }
+
+  /** Start a way (Shift+click a node), select another node of the way, or insert a node (Shift). */
+  override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
+    if (event.type === 'move') return this;
+    const focus = focusOf(entity);
+    if (event.type === 'up' && entity instanceof Node && event.shiftKey) {
+      return new DrawWay(this.controller.graph.createWay({}, [entity], this.addAction), true, false);
+    } else if (event.type === 'up' && entity instanceof Node && focus === this.parentWay) {
+      return selectOrEdit(this.parentWay, this.parentWay.nodes.indexOf(entity));
+    } else if (event.type === 'down' && entity instanceof Way && focus === this.parentWay && event.shiftKey) {
+      return new DragWayNode(this.parentWay, -1, event, true);
+    } else if (event.type === 'up' && !entity && event.shiftKey) {
+      const undo = new CompositeUndoableAction('Insert node');
+      this.controller.insertNodeOrMoveExisting(this.parentWay, event.lat, event.lon, undo.push);
+      this.controller.undo.addAction(undo);
+      return new SelectedWay(this.parentWay);
+    }
+    return this.sharedMouseEvents(event, entity) ?? this;
+  }
+
+  /** "-" removes, X splits, N, O, W, "/", J, Shift+J, Delete, "," and "." as in Potlatch 3. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    switch (event.code) {
+      case 'Minus':
+      case 'NumpadSubtract': return this.removeNode();
+      case 'Slash': return this.cycleWays();
+      case 'Backspace':
+      case 'Delete': return this.deleteNode();
+      case 'Comma': return this.stepNode(event.shiftKey ? -10 : -1);
+      case 'Period': return this.stepNode(event.shiftKey ? +10 : +1);
+    }
+    switch (event.keyCode) {
+      case 88: return this.splitWay();
+      case 78: return this.otherEnd();
+      case 79: return this.replaceNode();
+      case 87: return new SelectedWay(this.parentWay);
+      case 74: return event.shiftKey ? this.unjoin() : this.join();
+    }
+    return this.sharedKeyboardEvents(event);
+  }
+
+  /** Select the next way through the node. */
+  private cycleWays(): ControllerState {
+    const node = this.selectedNode;
+    const wayList = node.parentWays;
+    if (wayList.length === 1) return this;
+    wayList.splice(wayList.indexOf(this.parentWay), 1);
+    const index = wayList[0].nodes.indexOf(this.parentWay.nodes[this.initIndex]);
+    return new SelectedWay(wayList[0], this.controller.map.toPoint(node.lat, node.lon), [...wayList, this.parentWay], index);
+  }
+
+  /** Select the node. */
+  override enterState(): void {
+    this.selection = [this.parentWay.nodes[this.initIndex]];
+    this.selectedIndex = this.initIndex;
+  }
+
+  /** Replace the node with a new one at the mouse, and drag it (Potlatch 3 SelectedWayNode.replaceNode). */
+  replaceNode(): ControllerState {
+    const c = this.controller;
+    const { lat, lon } = c.mouseLatLon();
+    const action = new ReplaceNodeWithNewAction(this.selectedNode, p => c.createNode({}, lat, lon, p));
+    c.undo.addAction(action);
+    return new DragWayNode(this.parentWay, this.parentWay.nodes.indexOf(action.replacement!), { x: c.mouse.x, y: c.mouse.y }, true);
+  }
+
+  /** Split the way at the node; a P-shaped way splits where its loop joins the stem (Potlatch 3 SelectedWayNode.splitWay). */
+  splitWay(): ControllerState {
+    const n = this.selectedNode;
+    const way = this.parentWay;
+    let ni = way.nodes.indexOf(n);
+    if (way.isPShape() && !way.hasOnceOnly(n)) {
+      ni = way.getPJunctionNodeIndex();
+    } else if (way.nodes[0] === n || way.nodes[way.nodes.length - 1] === n) {
+      return this;
+    }
+    this.controller.undo.addAction(new SplitWayAction(way, ni, (t, nodes, p) => this.controller.graph.createWay(t, nodes, p)));
+    return new SelectedWay(way);
+  }
+
+  /** Take the node out of this way, deleting it if it is in nothing else and has no tags. */
+  removeNode(): ControllerState {
+    const n = this.selectedNode;
+    if (n.numParentWays === 1 && this.parentWay.hasOnceOnly(n) && !n.hasInterestingTags()) return this.deleteNode();
+    this.parentWay.removeNodeByIndex(this.selectedIndex, this.addAction);
+    return new SelectedWay(this.parentWay);
+  }
+
+  /** Delete the node. */
+  deleteNode(): ControllerState {
+    this.selectedNode.remove(this.addAction);
+    return new SelectedWay(this.parentWay);
+  }
+
+  /** Give the other ways through the node their own node. */
+  unjoin(): ControllerState {
+    this.controller.undo.addAction(new UnjoinNodeAction(this.selectedNode, this.parentWay, this.controller.createNode));
+    return this;
+  }
+
+  /** Select the node `delta` along the way: one step loops round, ten steps stop at the ends. */
+  stepNode(delta: number): ControllerState {
+    const len = this.parentWay.nodes.length;
+    let ni: number;
+    if (Math.abs(delta) === 1) ni = (this.selectedIndex + delta + len) % len;
+    else if (delta < 0) ni = Math.max(this.selectedIndex + delta, 0);
+    else ni = Math.min(this.selectedIndex + delta, len - 1);
+    const n = this.parentWay.nodes[ni];
+    this.controller.scrollIfNeeded(n.lat, n.lon);
+    return new SelectedWayNode(this.parentWay, ni);
+  }
+
+  /** Show the end of the way that is off screen, else its first node, and select the way. */
+  otherEnd(): ControllerState {
+    const way = this.parentWay;
+    const n = this.controller.onScreen(way.nodes[0]) ? way.nodes[way.nodes.length - 1] : way.nodes[0];
+    this.controller.scrollIfNeeded(n.lat, n.lon);
+    return new SelectedWay(way);
+  }
+}
+
+/** Select a way's node, or continue drawing the way when the node is one of its ends (Potlatch 3 SelectedWayNode.selectOrEdit). */
+function selectOrEdit(way: Way, index: number): ControllerState {
+  const node = way.nodes[index];
+  const isFirst = way.nodes[0] === node;
+  const isLast = way.nodes[way.nodes.length - 1] === node;
+  if (isFirst === isLast) return new SelectedWayNode(way, index);
+  return new DrawWay(way, isLast, true);
+}
+
+/** A POI is selected (Potlatch 3 SelectedPOINode). */
+export class SelectedPOINode extends SelectedNode {
+  private initNode: Node;
+
+  /** Select `node`. */
+  constructor(node: Node) {
+    super();
+    this.initNode = node;
+  }
+
+  /** Ctrl+click adds to the selection. */
+  override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
+    if (event.type === 'move') return this;
+    if (event.type === 'down' && ctrl(event) && !event.altKey && entity && entity !== this.initNode) return new SelectedMultiple([this.initNode, entity]);
+    if (event.type === 'up' && entity === this.initNode) return this;
+    return this.sharedMouseEvents(event, entity) ?? this;
+  }
+
+  /** Delete deletes, J joins. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    switch (event.code) {
+      case 'Backspace':
+      case 'Delete':
+        this.initNode.remove(this.addAction);
+        return new NoSelection();
+    }
+    if (event.keyCode === 74) {
+      return this.join();
+    }
+    return this.sharedKeyboardEvents(event);
+  }
+
+  /** Select the node. */
+  override enterState(): void {
+    this.selection = [this.initNode];
+  }
+}
+
+/** A relation is selected, as from the address. */
+export class SelectedRelation extends ControllerState {
+  private relation: Relation;
+
+  /** Select `relation`. */
+  constructor(relation: Relation) {
+    super();
+    this.relation = relation;
+  }
+
+  /** Shared mouse behaviour. */
+  override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
+    if (event.type === 'move') return this;
+    return this.sharedMouseEvents(event, entity) ?? this;
+  }
+
+  /** Shared keys. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    return this.sharedKeyboardEvents(event);
+  }
+
+  /** Select the relation. */
+  override enterState(): void {
+    this.selection = [this.relation];
+  }
+}
+
+/** Several entities are selected with Ctrl+click (Potlatch 3 SelectedMultiple). */
+export class SelectedMultiple extends ControllerState {
+  private initSelection: Entity[];
+
+  /** Select `sel`. */
+  constructor(sel: Entity[]) {
+    super();
+    this.initSelection = sel.slice();
+  }
+
+  /** Ctrl+click adds or removes an entity. */
+  override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
+    if (event.type === 'move') return this;
+    if (event.type === 'down' && entity && ctrl(event) && !event.altKey) {
+      const i = this.selection.indexOf(entity);
+      if (i === -1) this.selection.push(entity);
+      else this.selection.splice(i, 1);
+      if (this.selection.length > 1) {
+        this.controller.showSelection();
+        return this;
+      }
+      return this.controller.findStateForSelection(this.selection);
+    }
+    if (event.type === 'up' && this.selection.includes(focusOf(entity)!)) return this;
+    return this.sharedMouseEvents(event, entity) ?? this;
+  }
+
+  /** No way shows its nodes, as in Potlatch 3. */
+  override get shownWay(): Way | null {
+    return null;
+  }
+
+  /** J merges the selected ways. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    if (event.keyCode === 74) {
+      return this.mergeWays();
+    }
+    return this.sharedKeyboardEvents(event);
+  }
+
+  /** Merge the selected ways that share end nodes, one merge per undo step as in Potlatch 3. */
+  mergeWays(): ControllerState {
+    const waylist = this.selection.filter((e): e is Way => e instanceof Way);
+    let tagConflict = false;
+    let relationConflict = false;
+    let mergers = 0;
+    for (;;) {
+      const merge = tryMerge(waylist);
+      if (!merge) break;
+      this.controller.undo.addAction(merge);
+      mergers++;
+      tagConflict ||= merge.tagsMerged;
+      relationConflict ||= merge.relationsMerged;
+    }
+    if (mergers > 0) {
+      let msg = `${1 + mergers} ways merged`;
+      if (tagConflict && relationConflict) msg += ': check tags and relations';
+      else if (tagConflict) msg += ': check conflicting tags';
+      else if (relationConflict) msg += ': check relations';
+      this.controller.onAlert(msg);
+    }
+    return this.controller.findStateForSelection(waylist);
+  }
+
+  /** Select the entities. */
+  override enterState(): void {
+    this.selection = this.initSelection.slice();
+  }
+}
+
+/**
+ * Find two ways in `waylist` that share an end node, take the one to be deleted out of the list, and return the merge.
+ * The older way is kept, where Potlatch 3 can keep a new way and delete one already in OSM (Potlatch 3
+ * SelectedMultiple.tryMerge).
+ */
+function tryMerge(waylist: Way[]): MergeWaysAction | null {
+  for (let i = 0; i < waylist.length; i++) {
+    for (let j = 0; j < waylist.length; j++) {
+      if (i === j) continue;
+      let way1: Way;
+      let way2: Way;
+      let del: number;
+      if (isOlder(waylist[i], waylist[j])) {
+        way1 = waylist[i];
+        way2 = waylist[j];
+        del = j;
+      } else {
+        way1 = waylist[j];
+        way2 = waylist[i];
+        del = i;
+      }
+      const first1 = way1.nodes[0];
+      const last1 = way1.nodes[way1.nodes.length - 1];
+      const first2 = way2.nodes[0];
+      const last2 = way2.nodes[way2.nodes.length - 1];
+      let action: MergeWaysAction | null = null;
+      if (first1 === first2) action = new MergeWaysAction(way1, way2, 0, 0);
+      else if (first1 === last2) action = new MergeWaysAction(way1, way2, 0, way2.nodes.length - 1);
+      else if (last1 === first2) action = new MergeWaysAction(way1, way2, way1.nodes.length - 1, 0);
+      else if (last1 === last2) action = new MergeWaysAction(way1, way2, way1.nodes.length - 1, way2.nodes.length - 1);
+      if (action) {
+        waylist.splice(del, 1);
+        return action;
+      }
+    }
+  }
+  return null;
+}
+
+/** Drag states start moving once the mouse moves this many pixels. */
+const DRAG_TOLERANCE = 3;
+
+/** Dragging a node of a way, or a node just inserted into it (Potlatch 3 DragWayNode). */
+export class DragWayNode extends ControllerState {
+  private parentWay: Way;
+  private draggingIndex: number;
+  private draggingNode!: Node;
+  private isNew: boolean;
+  private down: { x: number; y: number };
+  private originalLat = 0;
+  private originalLon = 0;
+  private dragstate: 'notDragging' | 'notMoved' | 'dragging';
+
+  /** Drag the node at `index` of `way`; with `newNode` and an index of -1, insert a node at the mouse first. */
+  constructor(way: Way, index: number, event: { x: number; y: number }, newNode: boolean) {
+    super();
+    this.parentWay = way;
+    this.draggingIndex = index;
+    this.isNew = newNode;
+    this.down = { x: event.x, y: event.y };
+    this.dragstate = 'notMoved';
+  }
+
+  /** The way being edited. */
+  override get selectedWay(): Way {
+    return this.parentWay;
+  }
+
+  /**
+   * Drag on mouse moves; on mouse up, select the node, or start a way from it with Shift. The drag is one undo step,
+   * where Potlatch 3 adds one for each second of dragging.
+   */
+  override processMouseEvent(event: MapMouseEvent, _entity: Entity | null): ControllerState {
+    if (event.type === 'up') {
+      if (this.dragstate === 'dragging') {
+        const node = this.draggingNode;
+        const lat = node.lat;
+        const lon = node.lon;
+        node.lat = this.originalLat;
+        node.lon = this.originalLon;
+        node.setLatLon(lat, lon, this.addAction);
+        return new SelectedWayNode(this.parentWay, this.draggingIndex);
+      }
+      if (event.shiftKey && !this.isNew) return new DrawWay(this.controller.graph.createWay({}, [this.draggingNode], this.addAction), true, false);
+      if (event.shiftKey && this.isNew) return new SelectedWayNode(this.parentWay, this.draggingIndex);
+      this.dragstate = 'notDragging';
+      return selectOrEdit(this.parentWay, this.draggingIndex);
+    } else if (event.type === 'move') {
+      if (this.dragstate === 'notDragging') return this;
+      if (this.dragstate === 'notMoved' && Math.abs(this.down.x - event.x) < DRAG_TOLERANCE && Math.abs(this.down.y - event.y) < DRAG_TOLERANCE) return this;
+      if (this.dragstate === 'notMoved') this.controller.startDrag(this.draggingNode.parentWays);
+      this.dragstate = 'dragging';
+      this.draggingNode.lat = event.lat;
+      this.draggingNode.lon = event.lon;
+      this.controller.map.redrawDrag();
+    }
+    return this;
+  }
+
+  /** Esc puts the node back, leaving nothing to undo. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    if (event.code === 'Escape') {
+      this.draggingNode.lat = this.originalLat;
+      this.draggingNode.lon = this.originalLon;
+      return new SelectedWayNode(this.parentWay, this.draggingIndex);
+    }
+    return null;
+  }
+
+  /** Insert the new node if needed, and select the node being dragged. */
+  override enterState(): void {
+    if (this.isNew && this.draggingIndex === -1) this.draggingIndex = this.addNode();
+    this.draggingNode = this.parentWay.nodes[this.draggingIndex];
+    this.originalLat = this.draggingNode.lat;
+    this.originalLon = this.draggingNode.lon;
+    this.selection = [this.draggingNode];
+  }
+
+  /** Draw the dragged ways with the others again. */
+  override exitState(_newState: ControllerState): void {
+    this.controller.endDrag();
+  }
+
+  /** Insert a node at the mouse into the way and into the other ways there (Potlatch 3 DragWayNode.addNode). */
+  private addNode(): number {
+    const c = this.controller;
+    const ways = c.renderer.waysAt(this.down.x, this.down.y, this.parentWay);
+    const { lat, lon } = c.map.toLatLon(this.down.x, this.down.y);
+    const undo = new CompositeUndoableAction('Insert node');
+    const node = c.createNode({}, lat, lon, undo.push);
+    const index = this.parentWay.insertNodeAtClosestPosition(node, true, undo.push);
+    for (const w of ways) w.insertNodeAtClosestPosition(node, true, undo.push);
+    c.undo.addAction(undo);
+    return index;
+  }
+}
+
+/** Moving the selection with the mouse; the data changes when the mouse is released (Potlatch 3 DragSelection). */
+export class DragSelection extends ControllerState {
+  private down: { x: number; y: number };
+  private enterTime = Date.now();
+  private dragstate: 'notMoved' | 'dragging' = 'notMoved';
+
+  /** Drag `sel`, starting at the mouse event. */
+  constructor(sel: Entity[], event: MapMouseEvent) {
+    super();
+    this.selection = sel.slice();
+    this.down = { x: event.x, y: event.y };
+  }
+
+  /** Follow the mouse, ignoring short and quick moves; on mouse up, move the selection. */
+  override processMouseEvent(event: MapMouseEvent, _entity: Entity | null): ControllerState {
+    const c = this.controller;
+    if (event.type === 'up') {
+      if (this.dragstate === 'dragging') {
+        const undo = new CompositeUndoableAction('Move items');
+        const start = c.map.toLatLon(this.down.x, this.down.y);
+        const lonDelta = start.lon - event.lon;
+        const latDelta = start.lat - event.lat;
+        const moved = new Set<Node>();
+        for (const entity of this.selection) {
+          if (entity instanceof Node) {
+            entity.setLatLon(entity.lat - latDelta, entity.lon - lonDelta, undo.push);
+            moved.add(entity);
+          } else if (entity instanceof Way) {
+            undo.push(new MoveWayAction(entity, latDelta, lonDelta, moved));
+          }
+        }
+        this.dragstate = 'notMoved';
+        c.undo.addAction(undo);
+      }
+      return c.findStateForSelection(this.selection);
+    } else if (event.type === 'move') {
+      if (this.dragstate === 'notMoved' && ((Math.abs(this.down.x - event.x) < DRAG_TOLERANCE && Math.abs(this.down.y - event.y) < DRAG_TOLERANCE) || Date.now() - this.enterTime < 300)) return this;
+      if (this.dragstate === 'notMoved') c.startDrag(this.selection);
+      this.dragstate = 'dragging';
+      c.renderer.dragOffset = { x: event.x - this.down.x, y: event.y - this.down.y };
+      c.map.redrawDrag();
+    }
+    return this;
+  }
+
+  /** Esc stops the drag without moving anything. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    if (event.code === 'Escape') {
+      this.dragstate = 'notMoved';
+      return this.controller.findStateForSelection(this.selection);
+    }
+    return null;
+  }
+
+  /** Draw the selection in its place again. */
+  override exitState(_newState: ControllerState): void {
+    this.controller.endDrag();
+  }
+}
+
+/** Drawing a way: clicks add nodes at either end (Potlatch 3 DrawWay). */
+export class DrawWay extends SelectedWay {
+  private editEnd: boolean;
+  private leaveNodeSelected: boolean;
+  private lastClick: Entity | null = null;
+  private lastClickTime = 0;
+  private hover: Way | null = null;
+
+  /** Draw `way`, adding to its end (`editEnd`) or start; `leaveNodeSelected` selects the end node afterwards. */
+  constructor(way: Way, editEnd: boolean, leaveNodeSelected: boolean) {
+    super(way);
+    this.editEnd = editEnd;
+    this.leaveNodeSelected = leaveNodeSelected;
+    if (way.nodes.length === 1) {
+      this.lastClick = way.nodes[0];
+      this.lastClickTime = Date.now();
+    }
+  }
+
+  /** The way under the mouse, whose nodes are shown. */
+  override get hoverWay(): Way | null {
+    return this.hover;
+  }
+
+  /** The node being drawn from. */
+  private get endNode(): Node {
+    const way = this.initWay;
+    return this.editEnd ? way.nodes[way.nodes.length - 1] : way.nodes[0];
+  }
+
+  /** Add nodes with clicks; a double click on the first node makes a POI instead, and on the end node stops. */
+  override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
+    const c = this.controller;
+    const way = this.initWay;
+    if (way.deleted) return new NoSelection();
+    const focus = focusOf(entity);
+    if (event.type === 'up') {
+      if (entity === null) {
+        this.lastClick = this.createAndAddNode(event.lat, event.lon, this.addAction);
+      } else if (entity instanceof Node) {
+        if (entity === this.lastClick && Date.now() - this.lastClickTime < 1000) {
+          if (way.nodes.length === 1 && way.nodes[0].parentWays.length === 1) {
+            this.stopDrawing();
+            c.undo.undo();
+            const poi = new CreatePOIAction(p => c.createNode({}, event.lat, event.lon, p));
+            c.undo.addAction(poi);
+            return new SelectedPOINode(poi.node!);
+          } else if (way.nodes.length === 1) {
+            return this;
+          }
+          return this.stopDrawing();
+        } else if (entity === this.lastClick) {
+          return this;
+        }
+        this.appendNode(entity, this.addAction);
+        this.lastClick = entity;
+        if (way.nodes[0] === way.nodes[way.nodes.length - 1]) return new SelectedWay(way);
+      } else if (entity instanceof Way) {
+        let node: Node;
+        if (entity === way) {
+          const undo = new CompositeUndoableAction('Insert node');
+          node = c.createNode({}, event.lat, event.lon, undo.push);
+          way.insertNodeAtClosestPosition(node, true, undo.push);
+          this.appendNode(node, undo.push);
+          c.undo.addAction(undo);
+        } else {
+          const jnct = new CompositeUndoableAction('Junction Node');
+          const ways = c.renderer.waysAt(event.x, event.y, way);
+          node = this.createAndAddNode(event.lat, event.lon, jnct.push);
+          for (const w of ways) w.insertNodeAtClosestPosition(node, true, jnct.push);
+          c.undo.addAction(jnct);
+        }
+        this.lastClick = node;
+      }
+      this.lastClickTime = Date.now();
+    } else if (event.type === 'move') {
+      const hover = focus instanceof Way && focus !== way ? focus : null;
+      if (hover !== this.hover) {
+        this.hover = hover;
+        c.showSelection();
+      }
+      c.map.redrawDrag();
+    }
+    return this;
+  }
+
+  /** Enter and Esc stop, Delete and "-" take back the last node, O replaces it, F follows a way. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    switch (event.code) {
+      case 'Enter':
+      case 'NumpadEnter':
+      case 'Escape': return this.keyExitDrawing();
+      case 'Delete':
+      case 'Backspace':
+      case 'Minus':
+      case 'NumpadSubtract': return this.backspaceNode(this.addAction);
+    }
+    switch (event.keyCode) {
+      case 79: return this.replaceNode();
+      case 70: this.followWay(); return this;
+    }
+    return this.sharedKeyboardEvents(event);
+  }
+
+  /** Replace the end node with a new one at the mouse, and drag it; not while the way has one node, which Potlatch 3 then deletes. */
+  replaceNode(): ControllerState {
+    if (this.initWay.nodes.length === 1) return this;
+    const c = this.controller;
+    const { lat, lon } = c.mouseLatLon();
+    const action = new ReplaceNodeWithNewAction(this.endNode, p => c.createNode({}, lat, lon, p));
+    c.undo.addAction(action);
+    return new DragWayNode(this.initWay, this.initWay.nodes.indexOf(action.replacement!), { x: c.mouse.x, y: c.mouse.y }, true);
+  }
+
+  /** Stop drawing; a way left with one node goes. */
+  protected keyExitDrawing(): ControllerState {
+    const cs = this.stopDrawing();
+    if (this.initWay.nodes.length === 1) return new NoSelection();
+    return cs;
+  }
+
+  /** The state after drawing: the way, or its end node. */
+  protected stopDrawing(): ControllerState {
+    const way = this.initWay;
+    if (this.leaveNodeSelected) return new SelectedWayNode(way, this.editEnd ? way.nodes.length - 1 : 0);
+    return new SelectedWay(way);
+  }
+
+  /** Create a node at lat/lon and add it to the end being drawn (Potlatch 3 DrawWay.createAndAddNode). */
+  createAndAddNode(lat: number, lon: number, performAction: Perform): Node {
+    const undo = new CompositeUndoableAction('Add node');
+    const node = this.controller.createNode({}, lat, lon, undo.push);
+    this.appendNode(node, undo.push);
+    performAction(undo);
+    return node;
+  }
+
+  /** Add a node to the end being drawn. */
+  protected appendNode(node: Node, performAction: Perform): void {
+    if (this.editEnd) this.initWay.appendNode(node, performAction);
+    else this.initWay.prependNode(node, performAction);
+  }
+
+  /** Take the end node out of the way, deleting it if it is in nothing else and has no tags (Potlatch 3 DrawWay.backspaceNode). */
+  protected backspaceNode(performAction: Perform): ControllerState {
+    const way = this.initWay;
+    if (way.nodes.length === 1) return this.keyExitDrawing();
+    const undo = new CompositeUndoableAction('Remove node');
+    let node: Node;
+    let newDraw: number;
+    let state: ControllerState;
+    if (this.editEnd) {
+      node = way.nodes[way.nodes.length - 1];
+      way.removeNodeByIndex(way.nodes.length - 1, undo.push);
+      newDraw = way.nodes.length - 2;
+    } else {
+      node = way.nodes[0];
+      way.removeNodeByIndex(0, undo.push);
+      newDraw = 0;
+    }
+    if (node.numParentWays === 1 && way.hasOnceOnly(node) && !node.hasInterestingTags()) node.remove(undo.push);
+    if (newDraw >= 0 && newDraw <= way.nodes.length - 2) {
+      state = this;
+    } else {
+      way.remove(undo.push);
+      state = new NoSelection();
+    }
+    performAction(undo);
+    return state;
+  }
+
+  /** Add the next node of the way that the last two nodes drawn follow (Potlatch 3 DrawWay.followWay). */
+  protected followWay(): void {
+    const way = this.initWay;
+    if (way.nodes.length < 2) return;
+    const curnode = this.endNode;
+    const prevnode = this.editEnd ? way.nodes[way.nodes.length - 2] : way.nodes[1];
+    if (curnode.numParentWays < 2 || prevnode.numParentWays < 2) return;
+    let followed: Way | null = null;
+    for (const w of curnode.parentWays) if (w !== way && prevnode.parents.has(w)) followed = w;
+    if (!followed) return;
+    const next = (n: Node) => {
+      const i = followed!.nodes.indexOf(n);
+      return i < followed!.nodes.length - 1 ? followed!.nodes[i + 1] : null;
+    };
+    const prev = (n: Node) => {
+      const i = followed!.nodes.indexOf(n);
+      if (i > 0) return followed!.nodes[i - 1];
+      return i === 0 && followed!.isArea() ? followed!.nodes[followed!.nodes.length - 2] : null;
+    };
+    let nextNode: Node | null;
+    if (next(prevnode) === curnode) nextNode = next(curnode);
+    else if (next(curnode) === prevnode) nextNode = prev(curnode);
+    else if (followed.nodes.indexOf(curnode) > followed.nodes.indexOf(prevnode)) nextNode = next(curnode);
+    else nextNode = prev(curnode);
+    if (!nextNode) return;
+    if (nextNode.parents.has(way) && !way.hasOnceOnly(curnode)) return;
+    this.appendNode(nextNode, this.addAction);
+    this.lastClick = nextNode;
+    this.controller.scrollIfNeeded(nextNode.lat, nextNode.lon);
+  }
+
+  /**
+   * Leaving with one node: undo the way's creation if that was the last action, or else delete the way and keep its
+   * node, which Potlatch 3 deletes when it is untagged and in nothing else.
+   */
+  override exitState(_newState: ControllerState): void {
+    const way = this.initWay;
+    if (way.deleted || way.nodes.length !== 1) return;
+    const undo = this.controller.undo;
+    if (undo.undoIfAction(BeginWayAction, a => a.way === way)) return;
+    if (undo.undoIfAction(CreateEntityAction, a => a.entity === way)) return;
+    way.removeCreated(this.addAction);
+  }
+
+  /** The line from the end node to the mouse (Potlatch 3 Elastic). */
+  override drawDrag(ctx: CanvasRenderingContext2D): void {
+    const way = this.initWay;
+    if (way.deleted || way.nodes.length === 0) return;
+    const c = this.controller;
+    const start = c.map.toPoint(this.endNode.lat, this.endNode.lon);
+    ctx.save();
+    ctx.strokeStyle = '#ff0000';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(start.x, start.y);
+    ctx.lineTo(c.mouse.x, c.mouse.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+}

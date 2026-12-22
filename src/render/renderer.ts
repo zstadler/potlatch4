@@ -25,6 +25,12 @@ export interface View {
 export interface Selection {
   selected: Entity | null;
   hover: Entity | null;
+  /** Further entities selected together with `selected`. */
+  multiple?: Entity[];
+  /** The way whose nodes are shown as its vertices, if any; without it, a selected way's nodes are shown. */
+  way?: Way | null;
+  /** A way that drawing hovers over, whose nodes are shown (Potlatch 3 hoverway). */
+  hoverWay?: Way | null;
 }
 
 type Op = (ctx: CanvasRenderingContext2D) => void;
@@ -80,7 +86,11 @@ export class Renderer {
   selection: Selection = { selected: null, hover: null };
   images = new Map<string, HTMLImageElement>();
   onImageLoad: () => void = () => {};
-  private projected = new Map<Node, [number, number]>();
+  /** Ways and nodes being dragged: `draw` leaves them out, and draws only them when asked, on the drag layer. */
+  dragged = new Set<Entity>();
+  /** How far the dragged entities are drawn from their places, in pixels. */
+  dragOffset = { x: 0, y: 0 };
+  private projected = new Map<Node, [number, number, number, number]>();
   private styleCache = new Map<Entity, { key: string; sl: StyleList; tags: StyleTags }>();
   private areaStyleCache = new Map<Entity, { key: string; sl: StyleList; tags: StyleTags }>();
   private rings = new Map<Relation, Polygon[]>();
@@ -106,6 +116,11 @@ export class Renderer {
     this.rings.clear();
   }
 
+  /** Forget what an edit may have changed: projections and styles check their node's position and tags themselves. */
+  invalidateEdits(): void {
+    this.rings.clear();
+  }
+
   /** Start loading an icon or fill image referenced by the stylesheet. */
   private loadImage(file: string): void {
     if (this.images.has(file)) return;
@@ -115,14 +130,13 @@ export class Renderer {
     this.images.set(file, img);
   }
 
-  /** Projected position of a node, cached. */
+  /** Projected position of a node, cached while the node stays in place. */
   private project(n: Node): [number, number] {
-    let p = this.projected.get(n);
-    if (!p) {
-      p = mercator(n.lon, n.lat);
-      this.projected.set(n, p);
-    }
-    return p;
+    const p = this.projected.get(n);
+    if (p && p[2] === n.lat && p[3] === n.lon) return [p[0], p[1]];
+    const [x, y] = mercator(n.lon, n.lat);
+    this.projected.set(n, [x, y, n.lat, n.lon]);
+    return [x, y];
   }
 
   /** Mercator x of a node relative to the view centre, wrapped across the antimeridian. */
@@ -154,9 +168,9 @@ export class Renderer {
     return !(x1 < -halfW || x0 > halfW || y1 < -halfH || y0 > halfH);
   }
 
-  /** StyleList for an entity with its state classes, cached per zoom and state. */
+  /** StyleList for an entity with its state classes, cached per zoom, state and tags. */
   private styles(entity: Entity, baseTags: StyleTags, classes: string[], zoom: number, styleUntagged = true, cache: Map<Entity, { key: string; sl: StyleList; tags: StyleTags }> = this.styleCache, cacheKey: Entity = entity): { sl: StyleList; tags: StyleTags } {
-    const key = `${zoom}|${classes.join(',')}`;
+    const key = `${zoom}|${classes.join(',')}|${JSON.stringify(baseTags)}`;
     const cached = cache.get(cacheKey);
     if (cached && cached.key === key) return cached;
     const tags: StyleTags = { ...baseTags };
@@ -167,29 +181,34 @@ export class Renderer {
     return entry;
   }
 
-  /** Draw everything visible in `view` onto `ctx`. */
-  draw(ctx: CanvasRenderingContext2D, view: View): void {
+  /** Draw everything visible in `view` onto `ctx` except the dragged entities, or with `dragged`, only those. */
+  draw(ctx: CanvasRenderingContext2D, view: View, dragged = false): void {
     ctx.clearRect(0, 0, view.width, view.height);
-    this.hits = [];
+    if (!dragged) this.hits = [];
     if (!this.ruleset) return;
     const buckets: LayerBucket[] = [];
     for (let l = MIN_LAYER; l <= MAX_LAYER; l++) buckets.push({ fill: new Map(), casing: [], stroke: new Map(), names: [], wayHits: [], nodeHits: [] });
     const bucket = (layer: number) => buckets[Math.min(Math.max(Math.round(layer) || 0, MIN_LAYER), MAX_LAYER) - MIN_LAYER];
-    const selectedWay = this.selection.selected instanceof Way ? this.selection.selected : null;
+    const selectedWay = this.selection.way !== undefined ? this.selection.way : this.selection.selected instanceof Way ? this.selection.selected : null;
+    const hoverWay = this.selection.hoverWay ?? null;
     const vertexLayers = new Map<Node, number>();
 
-    for (const rel of this.graph.relations.values()) {
-      if (rel.tags.type === 'multipolygon' && !rel.deleted) this.drawMultipolygon(rel, view, bucket);
+    if (!dragged) {
+      for (const rel of this.graph.relations.values()) {
+        if (rel.tags.type === 'multipolygon' && !rel.deleted) this.drawMultipolygon(rel, view, bucket);
+      }
     }
 
-    for (const way of this.graph.ways.values()) {
-      if (way.nodes.length === 0 || !this.visible(way.nodes, view)) continue;
+    const ways = dragged ? [...this.dragged].filter(e => e instanceof Way) : this.graph.ways.values();
+    for (const way of ways) {
+      if (way.nodes.length === 0 || this.dragged.has(way) !== dragged || !this.visible(way.nodes, view)) continue;
       const layer = this.drawWay(way, view, bucket);
       for (const n of way.nodes) if (!vertexLayers.has(n)) vertexLayers.set(n, layer);
     }
 
-    for (const node of this.graph.nodes.values()) {
-      if (node.deleted || !this.visible([node], view)) continue;
+    const nodes = dragged ? [...this.dragged].filter(e => e instanceof Node) : this.graph.nodes.values();
+    for (const node of nodes) {
+      if (node.deleted || this.dragged.has(node) !== dragged || !this.visible([node], view)) continue;
       const inWay = node.hasParentWays;
       if (inWay && !vertexLayers.has(node)) continue;
       const classes: string[] = [];
@@ -197,9 +216,10 @@ export class Renderer {
       if (node.numParentWays > 1) classes.push('junction');
       if (node.hasInterestingTags()) classes.push('hasTags');
       if (selectedWay && node.parents.has(selectedWay)) classes.push('selectedway');
-      if (this.selection.selected === node) classes.push('selected');
+      if (hoverWay && node.parents.has(hoverWay)) classes.push('hoverway');
+      if (this.isSelected(node)) classes.push('selected');
       if (this.selection.hover === node) classes.push('hover');
-      if (inWay && !node.hasTags() && !classes.includes('selectedway') && !classes.includes('selected')) continue;
+      if (inWay && !node.hasTags() && !classes.includes('selectedway') && !classes.includes('hoverway') && !classes.includes('selected')) continue;
       const layer = inWay ? vertexLayers.get(node)! : MAX_LAYER;
       this.drawNode(node, classes, view, layer, bucket);
     }
@@ -210,7 +230,7 @@ export class Renderer {
       for (const k of [...b.stroke.keys()].sort((p, q) => p - q)) for (const op of b.stroke.get(k)!) op(ctx);
       for (const op of b.names) op(ctx);
     }
-    for (const b of buckets) this.hits.push(...b.wayHits, ...b.nodeHits);
+    if (!dragged) for (const b of buckets) this.hits.push(...b.wayHits, ...b.nodeHits);
   }
 
   /** Add one way's drawing operations to the layer buckets; returns its OSM layer. */
@@ -228,7 +248,7 @@ export class Renderer {
     }
     const classes: string[] = [];
     if (isArea) classes.push('area');
-    if (this.selection.selected === way || this.isMemberOf(way, this.selection.selected)) classes.push('selected');
+    if (this.isSelected(way) || this.isMemberOf(way, this.selection.selected)) classes.push('selected');
     if (this.selection.hover === way || this.isMemberOf(way, this.selection.hover)) classes.push('hover');
     const { sl, tags } = this.styles(way, baseTags, classes, view.zoom);
     let layer = sl.layerOverride();
@@ -640,22 +660,38 @@ export class Renderer {
     ctx.restore();
   }
 
+  /** Whether `entity` is selected, alone or with others. */
+  private isSelected(entity: Entity): boolean {
+    return this.selection.selected === entity || (this.selection.multiple?.includes(entity) ?? false);
+  }
+
   /** Topmost interactive entity under x/y, using the last drawn frame's hit zones. */
   hitTest(x: number, y: number): Entity | null {
     for (let i = this.hits.length - 1; i >= 0; i--) {
-      const h = this.hits[i];
-      const r = h.width / 2;
-      if (h.points.length === 1) {
-        const [px, py] = h.points[0];
-        if (Math.abs(px - x) <= r && Math.abs(py - y) <= r) return h.entity;
-        continue;
-      }
-      for (let j = 1; j < h.points.length; j++) {
-        if (distToSegment(x, y, h.points[j - 1], h.points[j]) <= r) return h.entity;
-      }
+      if (hits(this.hits[i], x, y)) return this.hits[i].entity;
     }
     return null;
   }
+
+  /** All ways under x/y except `ignore`, topmost first (Potlatch 3 MapPaint.findWaysAtPoint). */
+  waysAt(x: number, y: number, ignore: Way | null = null): Way[] {
+    const ways: Way[] = [];
+    for (let i = this.hits.length - 1; i >= 0; i--) {
+      const e = this.hits[i].entity;
+      if (e instanceof Way && e !== ignore && !ways.includes(e) && hits(this.hits[i], x, y)) ways.push(e);
+    }
+    return ways;
+  }
+}
+
+/** Whether a hit zone contains x/y. */
+function hits(h: Hit, x: number, y: number): boolean {
+  const r = h.width / 2;
+  if (h.points.length === 1) return Math.abs(h.points[0][0] - x) <= r && Math.abs(h.points[0][1] - y) <= r;
+  for (let j = 1; j < h.points.length; j++) {
+    if (distToSegment(x, y, h.points[j - 1], h.points[j]) <= r) return true;
+  }
+  return false;
 }
 
 /** Clip a closed ring to the rectangle 0..width x 0..height (Sutherland-Hodgman). */

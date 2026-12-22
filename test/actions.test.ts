@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CompositeUndoableAction, UndoStack } from '../src/osm/actions';
-import { Graph, type Way } from '../src/osm/model';
+import {
+  AddNodeToWayAction, BeginWayAction, CompositeUndoableAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
+  ReplaceNodeWithNewAction, SplitWayAction, UndoStack, UnjoinNodeAction, type Perform
+} from '../src/osm/actions';
+import { Graph, type Node, type Way } from '../src/osm/model';
 
 /** Read a recorded OSM API response from test/fixtures. */
 function fixture(name: string): { elements: never[] } {
@@ -233,5 +236,371 @@ describe('Relations in the Jerusalem recorded data', () => {
     route.removeMember(g.ways.get(loaded.ref)!, undo.addAction);
     expect(route.members).toEqual(before.filter(m => m !== loaded));
     expect(route.members.filter(m => g.entity(m.type, m.ref) === undefined).length).toBe(136);
+  });
+});
+
+describe('Step 2 actions (Potlatch 3 halcyon/connection/actions)', () => {
+  /** Split way `id` of `g` at `index`, through the undo stack. */
+  const split = (g: Graph, undo: UndoStack, id: number, index: number) => {
+    const action = new SplitWayAction(g.ways.get(id)!, index, (t, n, p) => g.createWay(t, n, p));
+    undo.addAction(action);
+    return action.newWay!;
+  };
+
+  it('splits a way, adding the new way to its relations next to the old one', () => {
+    const { g } = roundTrip((g, undo) => split(g, undo, 10, 1));
+    expect([g.ways.get(10)!.nodes.map(n => n.id), g.ways.get(-1)!.nodes.map(n => n.id), g.ways.get(-1)!.tags]).toEqual([[1, 2], [2, 3], { highway: 'path' }]);
+    expect(g.relations.get(20)!.members.map(m => `${m.type}${m.ref}`)).toEqual(['way10', 'way-1', 'node5']);
+  });
+
+  it('orders the new way by the nearest way members, also in a route that comes back the same way, unlike Potlatch 3', () => {
+    const g = small();
+    g.loadJSON({ elements: [
+      { type: 'relation', id: 21, version: 1, tags: { type: 'route' }, members: [10, 11, 11, 10].map(ref => ({ type: 'way', ref, role: '' })) }
+    ] } as never);
+    const undo = new UndoStack();
+    const before = snapshot(g);
+    split(g, undo, 10, 1);
+    expect(g.relations.get(21)!.members.map(m => m.ref)).toEqual([10, -1, 11, 11, -1, 10]);
+    undo.undo();
+    expect(snapshot(g)).toBe(before);
+  });
+
+  it('orders the new way in both directions of a route that goes out and back on the same way, unlike Potlatch 3', () => {
+    const g = small();
+    g.loadJSON({ elements: [
+      { type: 'relation', id: 21, version: 1, tags: { type: 'route' }, members: [10, 10].map(ref => ({ type: 'way', ref, role: '' })) },
+      { type: 'relation', id: 22, version: 1, tags: { type: 'route' }, members: [11, 10, 10, 11].map(ref => ({ type: 'way', ref, role: '' })) }
+    ] } as never);
+    split(g, new UndoStack(), 10, 1);
+    expect([21, 22].map(r => g.relations.get(r)!.members.map(m => m.ref))).toEqual([[10, -1, -1, 10], [11, -1, 10, 10, -1, 11]]);
+  });
+
+  it('keeps each part of a split way in the turn restrictions whose via node it has', () => {
+    const g = small();
+    g.loadJSON({ elements: [
+      { type: 'relation', id: 30, version: 1, tags: { type: 'restriction' }, members: [{ type: 'way', ref: 10, role: 'from' }, { type: 'node', ref: 1, role: 'via' }, { type: 'way', ref: 11, role: 'to' }] },
+      { type: 'relation', id: 31, version: 1, tags: { type: 'restriction' }, members: [{ type: 'way', ref: 10, role: 'from' }, { type: 'node', ref: 3, role: 'via' }, { type: 'way', ref: 11, role: 'to' }] }
+    ] } as never);
+    const undo = new UndoStack();
+    const before = snapshot(g);
+    split(g, undo, 10, 1);
+    const ids = (r: number) => g.relations.get(r)!.members.filter(m => m.type === 'way').map(m => m.ref);
+    expect([ids(30), ids(31)]).toEqual([[10, 11], [-1, 11]]);
+    undo.undo();
+    expect(snapshot(g)).toBe(before);
+  });
+
+  it('keeps both parts of a split Dead Sea outer way in the multipolygon, and puts all nodes back on undo', () => {
+    const deadsea = () => {
+      const g = new Graph();
+      g.loadJSON(fixture('deadsea-relation-9351124'));
+      return g;
+    };
+    const g0 = deadsea();
+    const rel = g0.relations.get(9351124)!;
+    const outer = rel.findMembersByRole('outer')[0];
+    const { g } = roundTrip((g, undo) => split(g, undo, outer.id, 100), deadsea);
+    const roles = g.relations.get(9351124)!.members.filter(m => m.ref === outer.id || m.ref === -1).map(m => `${m.ref}:${m.role}`);
+    expect(roles.sort()).toEqual([`${outer.id}:outer`, '-1:outer'].sort());
+  });
+
+  it('merges two ways end to end, with their tags and relations, and deletes the second', () => {
+    const { g } = roundTrip((g, undo) => {
+      g.ways.get(11)!.setTag('highway', 'track', undo.addAction);
+      undo.addAction(new MergeWaysAction(g.ways.get(10)!, g.ways.get(11)!, 1, 0));
+    });
+    expect([g.ways.get(10)!.nodes.map(n => n.id), g.ways.get(10)!.tags.highway, g.ways.get(11)!.deleted]).toEqual([[1, 2, 3, 4], 'path; track', true]);
+  });
+
+  it('moves a way and reverses it', () => {
+    const { g } = roundTrip((g, undo) => {
+      undo.addAction(new MoveWayAction(g.ways.get(10)!, -0.001, 0, new Set()));
+      g.ways.get(10)!.reverseNodes(undo.addAction);
+    });
+    expect(g.ways.get(10)!.nodes.map(n => [n.id, n.lat])).toEqual([[3, 0.001], [2, 0.001], [1, 0.001]]);
+  });
+
+  it('joins a node into a way, unjoins a junction, replaces a node and merges nodes, and redoes each the same way', () => {
+    roundTrip((g, undo) => undo.addAction(new JoinNodeAction(g.nodes.get(4)!, [], [g.ways.get(10)!])));
+    roundTrip((g, undo) => undo.addAction(new UnjoinNodeAction(g.nodes.get(3)!, g.ways.get(10)!, (t, la, lo, p) => g.createNode(t, la, lo, p))));
+    roundTrip((g, undo) => undo.addAction(new ReplaceNodeWithNewAction(g.nodes.get(2)!, p => g.createNode({}, 0.0005, 0.001, p))));
+    const { g } = roundTrip((g, undo) => undo.addAction(new MergeNodesAction(g.nodes.get(2)!, g.nodes.get(3)!, [g.ways.get(10)!, g.ways.get(11)!])));
+    expect([g.ways.get(10)!.nodes.map(n => n.id), g.ways.get(11)!.nodes.map(n => n.id), g.nodes.get(3)!.deleted]).toEqual([[1, 2], [2, 4], true]);
+  });
+
+  it('leaves no stray new node after redoing an unjoin or a node replacement, unlike Potlatch 3', () => {
+    for (const make of [
+      (g: Graph) => new UnjoinNodeAction(g.nodes.get(3)!, g.ways.get(10)!, (t, la, lo, p) => g.createNode(t, la, lo, p)),
+      (g: Graph) => new ReplaceNodeWithNewAction(g.nodes.get(2)!, p => g.createNode({}, 0.0005, 0.001, p))
+    ]) {
+      const g = small();
+      const undo = new UndoStack();
+      undo.addAction(make(g));
+      undo.undo();
+      undo.redo();
+      expect([...g.nodes.values()].filter(n => n.id < 0 && !n.deleted).map(n => [n.id, n.hasParentWays])).toEqual([[-1, true]]);
+    }
+  });
+
+  it('keeps a relation whose only member node is replaced', () => {
+    const g = small();
+    g.loadJSON({ elements: [{ type: 'relation', id: 32, version: 1, tags: { type: 'site' }, members: [{ type: 'node', ref: 5, role: '' }] }] } as never);
+    const undo = new UndoStack();
+    undo.addAction(new ReplaceNodeWithNewAction(g.nodes.get(5)!, p => g.createNode({}, 0.001, 0, p)));
+    expect([g.relations.get(32)!.deleted, g.relations.get(32)!.members]).toEqual([false, [{ type: 'node', ref: -1, role: '' }]]);
+  });
+
+  it('creates a POI', () => {
+    const { g } = roundTrip((g, undo) => undo.addAction(new CreatePOIAction(p => g.createNode({}, 0.002, 0.002, p))));
+    expect(g.nodes.get(-1)!.hasParentWays).toBe(false);
+  });
+});
+
+describe('Drawing and undo (Potlatch 3 DrawWay and AddNodeToWayAction)', () => {
+  /** Add a new node to the end of `way`, as a click on empty map does while drawing (Potlatch 3 DrawWay.createAndAddNode). */
+  const addNode = (g: Graph, undo: UndoStack, way: Way, lat: number, lon: number) => {
+    const action = new CompositeUndoableAction('Add node');
+    way.appendNode(g.createNode({}, lat, lon, action.push), action.push);
+    undo.addAction(action);
+  };
+
+  it('keeps a way and its node linked after undoing and redoing a way started from that node, unlike Potlatch 3', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const e = g.nodes.get(2)!;
+    const w = g.createWay({}, [e], undo.addAction);
+    addNode(g, undo, w, 0.0005, 0.001);
+    undo.undo();
+    expect([w.deleted, e.parents.has(w), undo.canUndo()]).toEqual([true, false, false]);
+    undo.redo();
+    expect([w.deleted, w.nodes.map(n => n.id), e.parents.has(w)]).toEqual([false, [2, -2], true]);
+    g.ways.get(10)!.remove(undo.addAction);
+    expect([e.deleted, w.nodes.includes(e)]).toEqual([false, true]);
+  });
+
+  it('leaves nothing to upload after undoing a two-node way drawn from empty map, and redo brings back both nodes', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const before = snapshot(g);
+    const begin = new BeginWayAction();
+    const first = g.createNode({}, 0.002, 0, begin.push);
+    begin.way = g.createWay({}, [first], begin.push);
+    undo.addAction(begin);
+    addNode(g, undo, begin.way, 0.002, 0.001);
+    undo.undo();
+    expect([snapshot(g), undo.canUndo()]).toEqual([before, false]);
+    undo.redo();
+    expect([begin.way.deleted, begin.way.nodes.map(n => n.id), first.parents.has(begin.way), undo.canRedo()]).toEqual([false, [-1, -3], true, false]);
+  });
+
+  it('keeps an untagged node in no way when the way started from it is undone or deleted, unlike Potlatch 3', () => {
+    const orphan = () => {
+      const g = small();
+      g.loadJSON({ elements: [{ type: 'node', id: 6, lat: 0.002, lon: 0.002, version: 1 }] } as never);
+      return g;
+    };
+    let g = orphan();
+    let undo = new UndoStack();
+    const before = snapshot(g);
+    let w = g.createWay({}, [g.nodes.get(6)!], undo.addAction);
+    undo.undo();
+    expect([w.deleted, snapshot(g)]).toEqual([true, before]);
+    g = orphan();
+    undo = new UndoStack();
+    w = g.createWay({}, [g.nodes.get(6)!], undo.addAction);
+    g.nodes.get(5)!.setLatLon(0.001, 0.0001, undo.addAction);
+    w.removeCreated(undo.addAction);
+    const n = g.nodes.get(6)!;
+    expect([w.deleted, n.deleted, n.modified, n.parents.size]).toEqual([true, false, false, 0]);
+    undo.undo();
+    expect([w.deleted, w.nodes.map(x => x.id), n.parents.has(w)]).toEqual([false, [6], true]);
+  });
+
+  it('keeps an action that cannot be undone on the undo stack', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const w = g.createWay({}, [g.nodes.get(1)!], undo.addAction);
+    undo.addAction(new AddNodeToWayAction(w, g.nodes.get(4)!, w.nodes, -1));
+    g.relations.get(20)!.appendMember({ type: 'way', ref: w.id, role: '' }, a => a.doAction());
+    undo.undo();
+    expect([w.nodes.map(n => n.id), undo.canRedo()]).toEqual([[1, 4], false]);
+  });
+});
+
+describe('Undo and redo in any balanced order change nothing', () => {
+  /** Every order of `n` undos and `n` redos, for n = 1 to 3. */
+  const sequences = (() => {
+    const out: string[] = [];
+    const add = (s: string, u: number, r: number) => {
+      if (u === 0 && r === 0) out.push(s);
+      if (u > 0) add(`${s}u`, u - 1, r);
+      if (r > 0) add(`${s}r`, u, r - 1);
+    };
+    for (let n = 1; n <= 3; n++) add('', n, n);
+    return out;
+  })();
+  /** The undo stack's depths. */
+  const depths = (undo: UndoStack) => {
+    const stacks = undo as unknown as { undoActions: unknown[]; redoActions: unknown[] };
+    return [stacks.undoActions.length, stacks.redoActions.length];
+  };
+  /** Everything about the graph, new entities whose creation was undone included, and the undo stack's depths. */
+  const state = (g: Graph, undo: UndoStack) => {
+    const parents = (e: { parents: Set<{ type: string; id: number }> }) => [...e.parents].map(p => `${p.type}${p.id}`).sort();
+    const tags = (t: Record<string, string>) => Object.entries(t).sort();
+    return JSON.stringify({
+      nodes: [...g.nodes.values()].map(n => [n.id, n.lat, n.lon, tags(n.tags), n.modified, n.deleted, parents(n)]),
+      ways: [...g.ways.values()].map(w => [w.id, w.nodes.map(n => n.id), tags(w.tags), w.modified, w.deleted, parents(w)]),
+      relations: [...g.relations.values()].map(r => [r.id, r.members, tags(r.tags), r.modified, r.deleted, parents(r)]),
+      depths: depths(undo)
+    });
+  };
+  /** Do `edit`, then undo `steps` times; returns whether each undo undid something. */
+  const at = (edit: (g: Graph, undo: UndoStack) => void, graph: () => Graph, steps: number) => {
+    const g = graph();
+    const undo = new UndoStack();
+    edit(g, undo);
+    let ok = true;
+    for (let i = 0; i < steps && ok; i++) {
+      const d = depths(undo)[0];
+      undo.undo();
+      ok = depths(undo)[0] < d;
+    }
+    return { g, undo, ok };
+  };
+  /**
+   * After `edit`, and after each undo back to the start, check that every order of up to three undos and as many
+   * redos leaves the graph and the undo stack as they were. An undo or redo that changes nothing skips that order.
+   */
+  const check = (edit: (g: Graph, undo: UndoStack) => void, graph: () => Graph = small) => {
+    let tested = 0;
+    for (let steps = 0; ; steps++) {
+      const ref = at(edit, graph, steps);
+      if (!ref.ok) break;
+      const expected = state(ref.g, ref.undo);
+      for (const seq of sequences) {
+        const { g, undo } = at(edit, graph, steps);
+        let applicable = true;
+        for (const step of seq) {
+          const [u, r] = depths(undo);
+          if (step === 'u') undo.undo();
+          else undo.redo();
+          const [u2, r2] = depths(undo);
+          if (u2 === u && r2 === r) {
+            applicable = false;
+            break;
+          }
+        }
+        if (!applicable) continue;
+        expect(`${steps}:${seq} ${state(g, undo)}`).toBe(`${steps}:${seq} ${expected}`);
+        tested++;
+      }
+      if (!ref.undo.canUndo()) break;
+    }
+    expect(tested).toBeGreaterThan(0);
+  };
+  /** Add a new node to the end of `way`, as a click on empty map does while drawing. */
+  const addNode = (g: Graph, undo: UndoStack, way: Way, lat: number, lon: number) => {
+    const action = new CompositeUndoableAction('Add node');
+    way.appendNode(g.createNode({}, lat, lon, action.push), action.push);
+    undo.addAction(action);
+  };
+  /** Begin a way on empty map, as the first click does. */
+  const beginWay = (g: Graph, undo: UndoStack, lat: number, lon: number) => {
+    const begin = new BeginWayAction();
+    begin.way = g.createWay({}, [g.createNode({}, lat, lon, begin.push)], begin.push);
+    undo.addAction(begin);
+    return begin.way;
+  };
+  const createNode = (g: Graph) => (t: Record<string, string>, la: number, lo: number, p: Perform) => g.createNode(t, la, lo, p);
+  const createWay = (g: Graph) => (t: Record<string, string>, n: Node[], p: Perform) => g.createWay(t, n, p);
+
+  it('for moves, tags and way nodes', () => {
+    check((g, undo) => {
+      g.nodes.get(2)!.setLatLon(0.0005, 0.001, undo.addAction);
+      g.nodes.get(2)!.setLatLon(0.0006, 0.001, undo.addAction);
+      g.ways.get(10)!.setTag('name', 'A', undo.addAction);
+      g.ways.get(10)!.setTag('highway', null, undo.addAction);
+      g.ways.get(10)!.insertNode(1, g.nodes.get(4)!, undo.addAction);
+      g.ways.get(11)!.appendNode(g.nodes.get(1)!, undo.addAction);
+      g.ways.get(10)!.removeNodeByIndex(0, undo.addAction);
+    });
+  });
+
+  it('for deletions of nodes, ways, relations and members', () => {
+    check((g, undo) => {
+      g.ways.get(11)!.removeNode(g.nodes.get(4)!, undo.addAction);
+      g.ways.get(11)!.removeNode(g.nodes.get(3)!, undo.addAction);
+      g.nodes.get(2)!.remove(undo.addAction);
+      g.relations.get(20)!.removeMember(g.nodes.get(5)!, undo.addAction);
+      g.ways.get(10)!.remove(undo.addAction);
+    });
+    check((g, undo) => g.relations.get(20)!.remove(undo.addAction));
+  });
+
+  it('for drawing ways from empty map and from existing nodes', () => {
+    check((g, undo) => {
+      const w = beginWay(g, undo, 0.002, 0);
+      addNode(g, undo, w, 0.002, 0.001);
+      addNode(g, undo, w, 0.003, 0.001);
+    });
+    check((g, undo) => {
+      const w = g.createWay({}, [g.nodes.get(2)!], undo.addAction);
+      addNode(g, undo, w, 0.0005, 0.001);
+      g.ways.get(10)!.remove(undo.addAction);
+    });
+    check((g, undo) => {
+      const w = g.createWay({}, [g.nodes.get(1)!], undo.addAction);
+      undo.addAction(new AddNodeToWayAction(w, g.nodes.get(4)!, w.nodes, -1));
+      g.relations.get(20)!.appendMember({ type: 'way', ref: w.id, role: '' }, undo.addAction);
+    });
+    check((g, undo) => {
+      const w = g.createWay({}, [g.nodes.get(5)!], undo.addAction);
+      g.nodes.get(1)!.setLatLon(0.0001, 0, undo.addAction);
+      w.removeCreated(undo.addAction);
+    });
+  });
+
+  it('for split, merge, join, unjoin, replace, reverse and POIs', () => {
+    check((g, undo) => {
+      const split = new SplitWayAction(g.ways.get(10)!, 1, createWay(g));
+      undo.addAction(split);
+      undo.addAction(new MergeWaysAction(g.ways.get(11)!, split.newWay!, 0, 1));
+      undo.addAction(new JoinNodeAction(g.nodes.get(5)!, [], [g.ways.get(10)!]));
+      undo.addAction(new UnjoinNodeAction(g.nodes.get(2)!, g.ways.get(10)!, createNode(g)));
+      undo.addAction(new ReplaceNodeWithNewAction(g.nodes.get(1)!, p => g.createNode({}, 0.0001, 0, p)));
+      undo.addAction(new MergeNodesAction(g.nodes.get(3)!, g.nodes.get(4)!, [g.ways.get(11)!]));
+      g.ways.get(11)!.reverseNodes(undo.addAction);
+      undo.addAction(new MoveWayAction(g.ways.get(11)!, 0.001, 0, new Set()));
+      undo.addAction(new CreatePOIAction(p => g.createNode({}, 0.002, 0.002, p)));
+    });
+  });
+
+  it('for a mixed edit of drawing, splitting, merging and deleting', () => {
+    check((g, undo) => {
+      const a = beginWay(g, undo, 0.002, 0);
+      addNode(g, undo, a, 0.002, 0.002);
+      undo.addAction(new JoinNodeAction(a.nodes[1], [], [g.ways.get(11)!]));
+      const b = g.createWay({}, [g.nodes.get(2)!], undo.addAction);
+      addNode(g, undo, b, 0.0005, 0.001);
+      undo.addAction(new SplitWayAction(g.ways.get(10)!, 1, createWay(g)));
+      g.nodes.get(2)!.setLatLon(0.0001, 0.001, undo.addAction);
+      undo.addAction(new UnjoinNodeAction(g.nodes.get(2)!, b, createNode(g)));
+      g.ways.get(11)!.remove(undo.addAction);
+      g.relations.get(20)!.remove(undo.addAction);
+    });
+  });
+
+  it('for splitting a Dead Sea outer way and deleting a Jerusalem way in 17 relations', () => {
+    const load = (name: string) => () => {
+      const g = new Graph();
+      g.loadJSON(fixture(name));
+      return g;
+    };
+    const deadsea = load('deadsea-relation-9351124');
+    const outer = deadsea().relations.get(9351124)!.findMembersByRole('outer')[0].id;
+    check((g, undo) => undo.addAction(new SplitWayAction(g.ways.get(outer)!, 100, createWay(g))), deadsea);
+    check((g, undo) => g.ways.get(1455273971)!.remove(undo.addAction), load('jerusalem'));
   });
 });

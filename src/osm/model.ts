@@ -1,7 +1,7 @@
 import {
   AddMemberToRelationAction, AddNodeToWayAction, CreateEntityAction, DeleteNodeAction, DeleteRelationAction, DeleteWayAction,
   MoveNodeAction, RemoveEntityFromRelationAction, RemoveMemberByIndexAction, RemoveNodeByIndexAction, RemoveNodeFromWayAction,
-  SetTagAction, type Perform
+  ReplaceNodeAction, ReverseNodesAction, SetTagAction, type Perform
 } from './actions';
 
 export type Tags = Record<string, string>;
@@ -32,6 +32,11 @@ export abstract class Entity {
 
   /** Delete the entity. */
   abstract remove(performAction: Perform): void;
+
+  /** Delete the entity when its creation is undone. */
+  removeCreated(performAction: Perform): void {
+    this.remove(performAction);
+  }
 
   /** Whether the entity is deleted or has nothing left in it (Potlatch 3 Entity.isEmpty). */
   isEmpty(): boolean {
@@ -70,6 +75,42 @@ export abstract class Entity {
   /** Whether the entity has tags other than meta-tags (source, created_by, tiger:...). */
   hasInterestingTags(): boolean {
     return Object.keys(this.tags).some(k => !UNINTERESTING.has(k) && !k.startsWith('tiger:'));
+  }
+
+  /** Ways the entity is a node of. */
+  get parentWays(): Way[] {
+    return [...this.parents].filter((p): p is Way => p instanceof Way);
+  }
+
+  /** Relations the entity is a member of. */
+  get parentRelations(): Relation[] {
+    return [...this.parents].filter((p): p is Relation => p instanceof Relation);
+  }
+
+  /** Each membership of the entity in its relations, sorted by position (Potlatch 3 Entity.memberships). */
+  get memberships(): { relation: Relation; position: number; role: string }[] {
+    const list: { relation: Relation; position: number; role: string }[] = [];
+    for (const r of this.parentRelations) {
+      r.members.forEach((m, i) => {
+        if (m.type === this.type && m.ref === this.id) list.push({ relation: r, position: i, role: m.role });
+      });
+    }
+    return list.sort((a, b) => a.position - b.position);
+  }
+
+  /** Copy `source`'s tags; a different value is joined with "; ". Returns whether any value differed (Potlatch 3 Entity.mergeTags). */
+  mergeTags(source: Entity, performAction: Perform): boolean {
+    let conflict = false;
+    for (const [k, v2] of Object.entries(source.tags)) {
+      const v1 = this.tags[k];
+      if (v1 && v1 !== v2) {
+        this.setTag(k, `${v1}; ${v2}`, performAction);
+        conflict = true;
+      } else {
+        this.setTag(k, v2, performAction);
+      }
+    }
+    return conflict;
   }
 
   /** Parent ways and relations, used to test descendant MapCSS selectors. */
@@ -111,6 +152,16 @@ export class Node extends Entity {
     performAction(new DeleteNodeAction(this, d => this.setDeletedState(d)));
   }
 
+  /** Put `target` in place of this node in all its ways and relations, and delete this node. */
+  replaceWith(target: Node, performAction: Perform): void {
+    performAction(new ReplaceNodeAction(this, target));
+  }
+
+  /** Latitude in Mercator projection, in which Potlatch 3 measures closeness (Potlatch 3 Node.latp). */
+  get latp(): number {
+    return 180 / Math.PI * Math.log(Math.tan(Math.PI / 4 + this.lat * (Math.PI / 180) / 2));
+  }
+
   /** A node is empty once deleted. */
   override isEmpty(): boolean {
     return this.deleted;
@@ -139,7 +190,7 @@ export class Way extends Entity {
   insertNode(index: number, node: Node, performAction: Perform): void {
     if (index > 0 && this.nodes[index - 1] === node) return;
     if (index < this.nodes.length - 1 && this.nodes[index] === node) return;
-    performAction(new AddNodeToWayAction(this, node, this.nodes, index));
+    performAction(new AddNodeToWayAction(this, node, this.nodes, index, false));
   }
 
   /** Add a node at the end, unless it is the last node already. */
@@ -165,6 +216,79 @@ export class Way extends Entity {
   /** Delete the way. */
   remove(performAction: Perform): void {
     performAction(new DeleteWayAction(this, d => this.setDeletedState(d), this.nodes));
+  }
+
+  /**
+   * Delete the way when its creation is undone, or when drawing stops with one node. Its nodes existed before it, so
+   * they stay, unlike in Potlatch 3, which deletes an untagged node that the way was started from.
+   */
+  override removeCreated(performAction: Perform): void {
+    performAction(new DeleteWayAction(this, d => this.setDeletedState(d), this.nodes, true));
+  }
+
+  /** Whether `node` occurs in the way once only. */
+  hasOnceOnly(node: Node): boolean {
+    return this.nodes.indexOf(node) === this.nodes.lastIndexOf(node);
+  }
+
+  /** Whether one end of the way joins the way elsewhere, as in a P (Potlatch 3 Way.isPShape). */
+  isPShape(): boolean {
+    const first = this.nodes[0];
+    const last = this.nodes[this.nodes.length - 1];
+    return first !== last && (!this.hasOnceOnly(first) || !this.hasOnceOnly(last));
+  }
+
+  /** In a P-shaped way, the index of the node where the loop joins the stem (Potlatch 3 Way.getPJunctionNodeIndex). */
+  getPJunctionNodeIndex(): number {
+    const first = this.nodes[0];
+    return this.hasOnceOnly(first) ? this.nodes.indexOf(this.nodes[this.nodes.length - 1]) : this.nodes.lastIndexOf(first);
+  }
+
+  /** Remove the nodes from `start` on, last first. */
+  deleteNodesFrom(start: number, performAction: Perform): void {
+    for (let i = this.nodes.length - 1; i >= start; i--) performAction(new RemoveNodeByIndexAction(this, this.nodes, i));
+  }
+
+  /** Add a node at the start (`toPos` 0) or the end, unless it is there already (Potlatch 3 Way.addToEnd). */
+  addToEnd(toPos: number, node: Node, performAction: Perform): void {
+    if (toPos === 0) {
+      if (this.nodes[0] !== node) this.prependNode(node, performAction);
+    } else if (this.nodes[this.nodes.length - 1] !== node) {
+      this.appendNode(node, performAction);
+    }
+  }
+
+  /** Reverse the nodes. */
+  reverseNodes(performAction: Perform): void {
+    performAction(new ReverseNodesAction(this, this.nodes));
+  }
+
+  /**
+   * Insert a node between the two nodes it lies closest to, measured by the detour through it, optionally moving it
+   * onto the way. Returns the index (Potlatch 3 Way.insertNodeAtClosestPosition).
+   */
+  insertNodeAtClosestPosition(newNode: Node, isSnap: boolean, performAction: Perform): number {
+    const nx = newNode.lon;
+    const ny = newNode.latp;
+    let closest = Infinity;
+    let index = 0;
+    let snapped: [number, number] | null = null;
+    for (let i = 0; i < this.nodes.length - 1; i++) {
+      const x1 = this.nodes[i].lon;
+      const y1 = this.nodes[i].latp;
+      const x2 = this.nodes[i + 1].lon;
+      const y2 = this.nodes[i + 1].latp;
+      const proportion = Math.abs((Math.hypot(nx - x1, ny - y1) + Math.hypot(x2 - nx, y2 - ny)) / Math.hypot(x2 - x1, y2 - y1) - 1);
+      if (proportion < closest) {
+        closest = proportion;
+        index = i + 1;
+        const u = ((nx - x1) * (x2 - x1) + (ny - y1) * (y2 - y1)) / ((x2 - x1) ** 2 + (y2 - y1) ** 2);
+        snapped = [x1 + u * (x2 - x1), y1 + u * (y2 - y1)];
+      }
+    }
+    if (isSnap && snapped) newNode.setLatLon(180 / Math.PI * (2 * Math.atan(Math.exp(snapped[1] * Math.PI / 180)) - Math.PI / 2), snapped[0], performAction);
+    this.insertNode(index, newNode, performAction);
+    return index;
   }
 
   /** A way is empty once deleted or without nodes. */
@@ -367,6 +491,11 @@ export class Graph {
     for (const m of members) this.entity(m.type, m.ref)?.parents.add(relation);
     performAction(new CreateEntityAction(relation, () => this.relations.set(relation.id, relation)));
     return relation;
+  }
+
+  /** Undeleted nodes at exactly this position (Potlatch 3 Connection.getNodesAtPosition). */
+  nodesAtPosition(lat: number, lon: number): Node[] {
+    return [...this.nodes.values()].filter(n => !n.deleted && n.lat === lat && n.lon === lon);
   }
 
   /** Remove a node from the graph. */
