@@ -179,7 +179,7 @@ export class Renderer {
     const vertexLayers = new Map<Node, number>();
 
     for (const rel of this.graph.relations.values()) {
-      if (rel.tags.type === 'multipolygon') this.drawMultipolygon(rel, view, bucket);
+      if (rel.tags.type === 'multipolygon' && !rel.deleted) this.drawMultipolygon(rel, view, bucket);
     }
 
     for (const way of this.graph.ways.values()) {
@@ -189,7 +189,7 @@ export class Renderer {
     }
 
     for (const node of this.graph.nodes.values()) {
-      if (!this.visible([node], view)) continue;
+      if (node.deleted || !this.visible([node], view)) continue;
       const inWay = node.hasParentWays;
       if (inWay && !vertexLayers.has(node)) continue;
       const classes: string[] = [];
