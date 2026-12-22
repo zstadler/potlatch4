@@ -194,9 +194,10 @@ export class UndoStack {
     this.onChange();
   }
 
-  /** Undo the last action if it is of `type` (Potlatch 3 MainUndoStack.undoIfAction). */
-  undoIfAction(type: abstract new (...args: never[]) => UndoableAction): boolean {
-    if (!(this.undoActions[this.undoActions.length - 1] instanceof type)) return false;
+  /** Undo the last action if it is of `type`, and passes `test` if given (Potlatch 3 MainUndoStack.undoIfAction). */
+  undoIfAction<T extends UndoableAction>(type: abstract new (...args: never[]) => T, test: (action: T) => boolean = () => true): boolean {
+    const last = this.undoActions[this.undoActions.length - 1];
+    if (!(last instanceof type) || !test(last)) return false;
     this.undo();
     return true;
   }
@@ -244,7 +245,7 @@ export class CreateEntityAction extends UndoableEntityAction {
 
   /** Delete the entity. */
   override undoAction(): number {
-    if (!this.deleteAction) this.entity.remove(action => { this.deleteAction = action; });
+    if (!this.deleteAction) this.entity.removeCreated(action => { this.deleteAction = action; });
     this.deleteChanged = this.deleteAction!.doAction() === UndoableAction.SUCCESS;
     this.markClean();
     return UndoableAction.SUCCESS;
@@ -527,19 +528,21 @@ export class DeleteNodeAction extends UndoableEntityAction {
 
 /**
  * Delete a way, removing it from its relations. Its nodes that are left in nothing else and have no interesting
- * tags are deleted too (Potlatch 3 DeleteWayAction).
+ * tags are deleted too, unless `keepNodes` is set (Potlatch 3 DeleteWayAction).
  */
 export class DeleteWayAction extends UndoableEntityAction {
   private setDeleted: (deleted: boolean) => void;
   private effects: CompositeUndoableAction | null = null;
   private nodeList: Node[];
   private oldNodeList: Node[] = [];
+  private keepNodes: boolean;
 
   /** Create the action. */
-  constructor(way: Way, setDeleted: (deleted: boolean) => void, nodeList: Node[]) {
+  constructor(way: Way, setDeleted: (deleted: boolean) => void, nodeList: Node[], keepNodes = false) {
     super(way, 'Delete');
     this.setDeleted = setDeleted;
     this.nodeList = nodeList;
+    this.keepNodes = keepNodes;
   }
 
   /** Delete the way. */
@@ -552,7 +555,7 @@ export class DeleteWayAction extends UndoableEntityAction {
     while (this.nodeList.length > 0) {
       const node = this.nodeList.pop()!;
       node.parents.delete(way);
-      if (node.parents.size === 0 && !node.hasInterestingTags()) node.remove(this.effects.push);
+      if (!this.keepNodes && node.parents.size === 0 && !node.hasInterestingTags()) node.remove(this.effects.push);
     }
     this.effects.doAction();
     this.setDeleted(true);

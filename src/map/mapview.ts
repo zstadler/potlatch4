@@ -1,6 +1,7 @@
 import { Map as MapLibreMap, AttributionControl, NavigationControl, ScaleControl, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import type { MapMouseEvent } from '../edit/controller';
 import type { Entity } from '../osm/model';
 import { mercator, Renderer, type View } from '../render/renderer';
 import { backgroundStyle, type Background } from './backgrounds';
@@ -12,16 +13,26 @@ setWorkerUrl(workerUrl);
  * MapLibre zoom + 1. MapCSS |z selectors use Potlatch zoom.
  */
 export const ZOOM_OFFSET = 1;
-/** Shift+arrow keys pan by half the screen in these directions. */
+/** Arrow keys pan by 100 pixels, as MapLibre's keyboard handler did, and with Shift by half the screen, in these directions. */
 const HALF_PAN: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+/** A mouse that moves less than this many pixels while pressed clicks instead of dragging the map (MapLibre's clickTolerance). */
+const CLICK_TOLERANCE = 3;
 
 /** The map: MapLibre draws the background (raster or vector) and owns the camera; OSM data is drawn on an overlay canvas. */
 export class MapView {
   map: MapLibreMap;
   renderer: Renderer;
-  onSelect: (entity: Entity | null) => void = () => {};
+  /** Mouse events for editing: presses and releases on the map, and moves while pressed or over the map. */
+  onMouse: (event: MapMouseEvent, entity: Entity | null) => void = () => {};
+  /** Draws on the layer above the data, such as the line being drawn. */
+  drawDrag: (ctx: CanvasRenderingContext2D) => void = () => {};
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private dragCanvas: HTMLCanvasElement;
+  private dragCtx: CanvasRenderingContext2D;
+  private dragPending = false;
+  /** Where the mouse was pressed, and whether the press began on empty map, which MapLibre pans or box-zooms. */
+  private press: { x: number; y: number; onMap: boolean; moved: boolean } | null = null;
   private lastViewKey = '';
   private dirty = true;
 
@@ -35,6 +46,8 @@ export class MapView {
       zoom: center.zoom - ZOOM_OFFSET,
       maxZoom: 23 - ZOOM_OFFSET,
       dragRotate: false,
+      doubleClickZoom: false,
+      keyboard: false,
       pitchWithRotate: false,
       touchPitch: false,
       maxPitch: 0,
@@ -42,7 +55,6 @@ export class MapView {
       canvasContextAttributes: { preserveDrawingBuffer: true }
     });
     this.map.touchZoomRotate.disableRotation();
-    this.map.keyboard.disableRotation();
     this.map.addControl(new NavigationControl({ showCompass: false }));
     this.map.addControl(new ScaleControl());
     this.map.addControl(new AttributionControl({ compact: false, customAttribution: 'Data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>' }));
@@ -51,6 +63,10 @@ export class MapView {
     this.canvas.className = 'p4-overlay';
     this.map.getCanvasContainer().appendChild(this.canvas);
     this.ctx = this.canvas.getContext('2d')!;
+    this.dragCanvas = document.createElement('canvas');
+    this.dragCanvas.className = 'p4-overlay';
+    this.map.getCanvasContainer().appendChild(this.dragCanvas);
+    this.dragCtx = this.dragCanvas.getContext('2d')!;
     renderer.onImageLoad = () => this.redraw();
 
     this.map.on('render', () => this.drawIfChanged());
@@ -64,28 +80,61 @@ export class MapView {
       }
     });
     this.map.getCanvasContainer().addEventListener('keydown', e => {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
       const dir = HALF_PAN[e.key];
-      if (!dir || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
-      e.preventDefault();
-      const c = this.map.getContainer();
-      this.map.panBy([dir[0] * c.clientWidth / 2, dir[1] * c.clientHeight / 2]);
+      if (dir) {
+        e.preventDefault();
+        const c = this.map.getContainer();
+        this.map.panBy(e.shiftKey ? [dir[0] * c.clientWidth / 2, dir[1] * c.clientHeight / 2] : [dir[0] * 100, dir[1] * 100]);
+      } else if (e.key === 'PageUp' || e.key === 'PageDown') {
+        e.preventDefault();
+        if (e.key === 'PageUp') this.map.zoomIn();
+        else this.map.zoomOut();
+      }
     });
-    this.map.on('click', e => {
-      const hit = this.renderer.hitTest(e.point.x, e.point.y);
-      this.select(hit);
+    const canvasContainer = this.map.getCanvasContainer();
+    canvasContainer.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      const p = this.point(e);
+      const hit = this.renderer.hitTest(p.x, p.y);
+      this.press = { ...p, onMap: !hit, moved: false };
+      if (hit) this.map.dragPan.disable();
+      this.mouse('down', e, hit);
+    }, true);
+    window.addEventListener('mousemove', e => {
+      const p = this.point(e);
+      if (this.press && (Math.abs(p.x - this.press.x) > CLICK_TOLERANCE || Math.abs(p.y - this.press.y) > CLICK_TOLERANCE)) this.press.moved = true;
+      if (this.press?.onMap && this.press.moved) return;
+      if (!this.press && !canvasContainer.contains(e.target as globalThis.Node)) return;
+      this.mouse('move', e, this.renderer.hitTest(p.x, p.y));
     });
+    window.addEventListener('mouseup', e => {
+      if (e.button !== 0 || !this.press) return;
+      const press = this.press;
+      this.press = null;
+      this.map.dragPan.enable();
+      if (press.onMap && press.moved) return;
+      const p = this.point(e);
+      this.mouse('up', e, this.renderer.hitTest(p.x, p.y));
+    });
+  }
+
+  /** Map pixels of a mouse event. */
+  private point(e: MouseEvent): { x: number; y: number } {
+    const r = this.map.getCanvasContainer().getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  /** Pass a mouse event on to editing, with its lat/lon. */
+  private mouse(type: MapMouseEvent['type'], e: MouseEvent, entity: Entity | null): void {
+    const { x, y } = this.point(e);
+    const ll = this.map.unproject([x, y]);
+    this.onMouse({ type, x, y, lat: ll.lat, lon: ll.lng, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey, altKey: e.altKey }, entity);
   }
 
   /** Current Potlatch zoom (integer, as used by MapCSS). */
   get zoom(): number {
     return Math.floor(this.map.getZoom() + ZOOM_OFFSET + 1e-6);
-  }
-
-  /** Select an entity (or nothing) and redraw. */
-  select(entity: Entity | null): void {
-    this.renderer.selection.selected = entity;
-    this.redraw();
-    this.onSelect(entity);
   }
 
   /** Switch background. MapLibre replaces the style; the overlay is unaffected. */
@@ -102,6 +151,41 @@ export class MapView {
   redraw(): void {
     this.dirty = true;
     this.map.triggerRepaint();
+  }
+
+  /** Redraw the layer above the data on the next frame. */
+  redrawDrag(): void {
+    if (this.dragPending) return;
+    this.dragPending = true;
+    requestAnimationFrame(() => {
+      this.dragPending = false;
+      this.paintDrag();
+    });
+  }
+
+  /** Dim the data, as Potlatch 3's D key does. */
+  toggleDataDimming(): void {
+    this.canvas.style.opacity = this.canvas.style.opacity ? '' : '0.3';
+  }
+
+  /** Draw the layer above the data now. */
+  private paintDrag(): void {
+    const v = this.view();
+    const dpr = window.devicePixelRatio || 1;
+    this.sizeCanvas(this.dragCanvas, v.width, v.height, dpr);
+    this.dragCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.dragCtx.clearRect(0, 0, v.width, v.height);
+    this.drawDrag(this.dragCtx);
+  }
+
+  /** Give a canvas the size of the view at the screen's pixel density. */
+  private sizeCanvas(canvas: HTMLCanvasElement, width: number, height: number, dpr: number): void {
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    }
   }
 
   /** Whether the overlay has been drawn since the last redraw request. */
@@ -138,13 +222,9 @@ export class MapView {
     this.lastViewKey = key;
     this.dirty = false;
     const dpr = window.devicePixelRatio || 1;
-    if (this.canvas.width !== Math.round(v.width * dpr) || this.canvas.height !== Math.round(v.height * dpr)) {
-      this.canvas.width = Math.round(v.width * dpr);
-      this.canvas.height = Math.round(v.height * dpr);
-      this.canvas.style.width = `${v.width}px`;
-      this.canvas.style.height = `${v.height}px`;
-    }
+    this.sizeCanvas(this.canvas, v.width, v.height, dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.renderer.draw(this.ctx, v);
+    this.paintDrag();
   }
 }

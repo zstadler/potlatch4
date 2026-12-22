@@ -371,6 +371,29 @@ describe('Drawing and undo (Potlatch 3 DrawWay and AddNodeToWayAction)', () => {
     expect([begin.way.deleted, begin.way.nodes.map(n => n.id), first.parents.has(begin.way), undo.canRedo()]).toEqual([false, [-1, -3], true, false]);
   });
 
+  it('keeps an untagged node in no way when the way started from it is undone or deleted, unlike Potlatch 3', () => {
+    const orphan = () => {
+      const g = small();
+      g.loadJSON({ elements: [{ type: 'node', id: 6, lat: 0.002, lon: 0.002, version: 1 }] } as never);
+      return g;
+    };
+    let g = orphan();
+    let undo = new UndoStack();
+    const before = snapshot(g);
+    let w = g.createWay({}, [g.nodes.get(6)!], undo.addAction);
+    undo.undo();
+    expect([w.deleted, snapshot(g)]).toEqual([true, before]);
+    g = orphan();
+    undo = new UndoStack();
+    w = g.createWay({}, [g.nodes.get(6)!], undo.addAction);
+    g.nodes.get(5)!.setLatLon(0.001, 0.0001, undo.addAction);
+    w.removeCreated(undo.addAction);
+    const n = g.nodes.get(6)!;
+    expect([w.deleted, n.deleted, n.modified, n.parents.size]).toEqual([true, false, false, 0]);
+    undo.undo();
+    expect([w.deleted, w.nodes.map(x => x.id), n.parents.has(w)]).toEqual([false, [6], true]);
+  });
+
   it('keeps an action that cannot be undone on the undo stack', () => {
     const g = small();
     const undo = new UndoStack();

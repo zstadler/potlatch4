@@ -33,6 +33,11 @@ export abstract class Entity {
   /** Delete the entity. */
   abstract remove(performAction: Perform): void;
 
+  /** Delete the entity when its creation is undone. */
+  removeCreated(performAction: Perform): void {
+    this.remove(performAction);
+  }
+
   /** Whether the entity is deleted or has nothing left in it (Potlatch 3 Entity.isEmpty). */
   isEmpty(): boolean {
     return false;
@@ -211,6 +216,32 @@ export class Way extends Entity {
   /** Delete the way. */
   remove(performAction: Perform): void {
     performAction(new DeleteWayAction(this, d => this.setDeletedState(d), this.nodes));
+  }
+
+  /**
+   * Delete the way when its creation is undone, or when drawing stops with one node. Its nodes existed before it, so
+   * they stay, unlike in Potlatch 3, which deletes an untagged node that the way was started from.
+   */
+  override removeCreated(performAction: Perform): void {
+    performAction(new DeleteWayAction(this, d => this.setDeletedState(d), this.nodes, true));
+  }
+
+  /** Whether `node` occurs in the way once only. */
+  hasOnceOnly(node: Node): boolean {
+    return this.nodes.indexOf(node) === this.nodes.lastIndexOf(node);
+  }
+
+  /** Whether one end of the way joins the way elsewhere, as in a P (Potlatch 3 Way.isPShape). */
+  isPShape(): boolean {
+    const first = this.nodes[0];
+    const last = this.nodes[this.nodes.length - 1];
+    return first !== last && (!this.hasOnceOnly(first) || !this.hasOnceOnly(last));
+  }
+
+  /** In a P-shaped way, the index of the node where the loop joins the stem (Potlatch 3 Way.getPJunctionNodeIndex). */
+  getPJunctionNodeIndex(): number {
+    const first = this.nodes[0];
+    return this.hasOnceOnly(first) ? this.nodes.indexOf(this.nodes[this.nodes.length - 1]) : this.nodes.lastIndexOf(first);
   }
 
   /** Remove the nodes from `start` on, last first. */

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * End-to-end check of interactions in headless Chrome, with real mouse and key events:
- * select a way by clicking it, pan by dragging, zoom with the wheel, and deselect by clicking empty map.
+ * select a way by clicking it, pan by dragging empty map, zoom with the wheel, and deselect by clicking empty map.
  * Then opens objects from the address as iD does, and checks that a lake larger than the view is filled.
  * Uses offline fixtures and recorded OSM API responses, so it needs no network. Exits non-zero on failure.
  */
@@ -62,10 +62,22 @@ try {
     await page.screenshot({ path: 'screenshots/e2e-selected.png' });
   }
 
+  /** A point near the middle of the map with nothing to click on. */
+  const emptyPoint = () => page.evaluate(() => {
+    const { renderer, view } = window.p4;
+    const v = view.view();
+    for (let r = 0; r < 300; r += 15) for (let a = 0; a < 360; a += 30) {
+      const x = Math.round(v.width / 2 + r * Math.cos(a * Math.PI / 180));
+      const y = Math.round(v.height / 2 + r * Math.sin(a * Math.PI / 180));
+      if (!renderer.hitTest(x, y)) return { x, y };
+    }
+    return null;
+  });
+  const start = await emptyPoint();
   const before = await page.evaluate(() => window.p4.view.map.getCenter().toArray());
-  await page.mouse.move(mapBox.x + 640, mapBox.y + 400);
+  await page.mouse.move(mapBox.x + start.x, mapBox.y + start.y);
   await page.mouse.down();
-  for (let i = 1; i <= 10; i++) await page.mouse.move(mapBox.x + 640 - i * 20, mapBox.y + 400 - i * 10);
+  for (let i = 1; i <= 10; i++) await page.mouse.move(mapBox.x + start.x - i * 20, mapBox.y + start.y - i * 10);
   await page.mouse.up();
   await new Promise(r => setTimeout(r, 1000));
   const after = await page.evaluate(() => window.p4.view.map.getCenter().toArray());
@@ -172,7 +184,7 @@ try {
     }
     return null;
   });
-  await p.evaluate(() => window.p4.view.select(null));
+  await p.evaluate(() => window.p4.controller.select([]));
   if (edge) await p.mouse.click(mapBox2.x + edge.x, mapBox2.y + edge.y);
   await new Promise(r => setTimeout(r, 300));
   s = await state(p);
@@ -198,7 +210,7 @@ try {
   ({ p, requests } = await open('?bg=none&way=1078556618'));
   s = await state(p);
   check('way= selects the way and zooms to fit it with a 20 px margin, as iD does', s.selected === 'way/1078556618' && /^#background=none&id=w1078556618&map=18\.86\/31\.77/.test(s.hash), `${s.selected} ${s.hash}`);
-  await p.evaluate(() => window.p4.view.select(null));
+  await p.evaluate(() => window.p4.controller.select([]));
   check('deselecting removes id= from the address', /^#background=none&map=/.test(await p.evaluate(() => location.hash)));
   await p.close();
 
@@ -251,6 +263,387 @@ try {
   await p.close();
   ({ p } = await open('?zoom=16&lat=31.6121&lon=35.5649'));
   check('a background from the address is not remembered', await p.evaluate(() => location.hash.startsWith('#background=EsriWorldImagery&')));
+  await p.close();
+
+  ({ p } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165'));
+  const box = await (await p.$('#map')).boundingBox();
+  /** Wait for the map to redraw, so that hit zones follow the last edit. */
+  const frame = () => p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  /** Move the mouse to map pixels and wait for the map to show what it hovers over, as a person's slower mouse would. */
+  const hover = async pt => {
+    await p.mouse.move(box.x + pt.x, box.y + pt.y);
+    await frame();
+  };
+  /** Click at map pixels, with keys held. */
+  const click = async (pt, keys = []) => {
+    await hover(pt);
+    for (const k of keys) await p.keyboard.down(k);
+    await p.mouse.click(box.x + pt.x, box.y + pt.y);
+    for (const k of keys) await p.keyboard.up(k);
+    await frame();
+  };
+  /** Press a key, with Shift if asked. */
+  const key = async (k, shift = false) => {
+    if (shift) await p.keyboard.down('Shift');
+    await p.keyboard.press(k);
+    if (shift) await p.keyboard.up('Shift');
+    await frame();
+  };
+  /** An empty point near `near` with nothing within 12 pixels. */
+  const freeNear = near => p.evaluate(q => {
+    const { renderer } = window.p4;
+    const clear = (x, y) => [-12, 0, 12].every(dx => [-12, 0, 12].every(dy => !renderer.hitTest(x + dx, y + dy)));
+    for (let r = 0; r < 400; r += 6) for (let a = 0; a < 360; a += 20) {
+      const x = Math.round(q.x + r * Math.cos(a * Math.PI / 180));
+      const y = Math.round(q.y + r * Math.sin(a * Math.PI / 180));
+      if (clear(x, y)) return { x, y };
+    }
+    return null;
+  }, near);
+  /** The controller's state, the selection, and the new ways and nodes still in the data. */
+  const edit = () => p.evaluate(() => {
+    const { controller, graph } = window.p4;
+    const live = m => [...m.values()].filter(e => e.id < 0 && !e.deleted);
+    return {
+      state: controller.state.constructor.name,
+      selected: controller.state.selection.map(e => `${e.type}/${e.id}`),
+      ways: live(graph.ways).map(w => w.nodes.map(n => n.id)),
+      wayIds: live(graph.ways).map(w => w.id),
+      nodes: live(graph.nodes).length
+    };
+  });
+  /** Map pixels of a node. */
+  const at = id => p.evaluate(i => {
+    const n = window.p4.graph.nodes.get(i);
+    const q = window.p4.view.map.project([n.lon, n.lat]);
+    return { x: q.x, y: q.y };
+  }, id);
+  const a = await freeNear({ x: 500, y: 300 });
+  const b = await freeNear({ x: a.x + 80, y: a.y });
+  const c = await freeNear({ x: a.x + 80, y: a.y + 80 });
+  await click(a);
+  let e = await edit();
+  check('a click on empty map starts a way', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0].length === 1, JSON.stringify(e));
+  await click(b);
+  await click(c);
+  await key('Enter');
+  e = await edit();
+  check('clicks add nodes and Enter ends the way, leaving it selected', e.state === 'SelectedWay' && e.ways.length === 1 && e.ways[0].length === 3 && e.selected[0] === `way/${e.wayIds[0]}`, JSON.stringify(e));
+  await p.screenshot({ path: 'screenshots/e2e-drawn.png' });
+  const middle = (await edit()).ways[0][1];
+  await click(await at(middle));
+  e = await edit();
+  check('a click on a node of the selected way selects the node', e.state === 'SelectedWayNode' && e.selected[0] === `node/${middle}`, JSON.stringify(e));
+  await key('x');
+  e = await edit();
+  check('X splits the way at the node', e.state === 'SelectedWay' && e.ways.length === 2 && e.ways.every(w => w.length === 2), JSON.stringify(e));
+  await key('z');
+  e = await edit();
+  check('Z undoes the split', e.ways.length === 1 && e.ways[0].length === 3, JSON.stringify(e));
+  for (let i = 0; i < 3; i++) await key('z');
+  e = await edit();
+  check('undoing the drawing leaves no new way or node', e.ways.length === 0 && e.nodes === 0, JSON.stringify(e));
+  const info = await p.evaluate(() => document.getElementById('info').style.display);
+  check('the tag panel closes when nothing is selected', info === 'none', info);
+
+  const poiAt = await freeNear({ x: 700, y: 500 });
+  await click(poiAt);
+  await click(poiAt);
+  e = await edit();
+  check('a double click on empty map adds a POI, as in Potlatch 3', e.state === 'SelectedPOINode' && e.ways.length === 0 && e.nodes === 1, JSON.stringify(e));
+  await key('Delete');
+  e = await edit();
+  check('Delete deletes the selected POI', e.state === 'NoSelection' && e.nodes === 0, JSON.stringify(e));
+
+  const d1 = await freeNear({ x: 300, y: 600 });
+  const d2 = await freeNear({ x: d1.x + 60, y: d1.y });
+  const d3 = await freeNear({ x: d1.x + 120, y: d1.y });
+  await click(d1);
+  await click(d2);
+  await click(d3);
+  await key('Backspace');
+  e = await edit();
+  check('Backspace while drawing takes back the last node', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0].length === 2 && e.nodes === 2, JSON.stringify(e));
+  await key('Escape');
+  e = await edit();
+  check('Esc ends the way, leaving it selected', e.state === 'SelectedWay' && e.ways.length === 1, JSON.stringify(e));
+  await key('Delete', true);
+  e = await edit();
+  check('Shift+Delete deletes the selected way and its untagged nodes', e.state === 'NoSelection' && e.ways.length === 0 && e.nodes === 0, JSON.stringify(e));
+  await key('z');
+  e = await edit();
+  check('Z brings the deleted way back', e.ways.length === 1 && e.ways[0].length === 2, JSON.stringify(e));
+  await p.close();
+
+  /** Open the Jerusalem data at a node, at zoom 19. */
+  const openAt = async (lat, lon) => {
+    const r = await open(`?fixture=test/fixtures/jerusalem.json&bg=none&zoom=19&lat=${lat}&lon=${lon}`);
+    p = r.p;
+    await frame();
+  };
+  /** Whole map pixels where a click hits way `id`, preferably still 2 pixels away, so not near its nodes or anything else. */
+  const onWay = id => p.evaluate(i => {
+    const { graph, renderer, view } = window.p4;
+    const w = graph.ways.get(i);
+    const v = view.view();
+    for (const r of [2, 0]) for (const t of [0.5, 0.3, 0.7]) for (let j = 1; j < w.nodes.length; j++) {
+      const only = (x, y) => [-r, 0, r].every(dx => [-r, 0, r].every(dy => renderer.hitTest(x + dx, y + dy) === w));
+      const q = view.map.project([w.nodes[j - 1].lon + t * (w.nodes[j].lon - w.nodes[j - 1].lon), w.nodes[j - 1].lat + t * (w.nodes[j].lat - w.nodes[j - 1].lat)]);
+      const x = Math.round(q.x);
+      const y = Math.round(q.y);
+      if (x > 40 && y > 40 && x < v.width - 40 && y < v.height - 40 && only(x, y)) return { x, y };
+    }
+    return null;
+  }, id);
+  /** Select way `id` by clicking it. */
+  const selectWay = async id => click(await onWay(id));
+  /** The node ids of way `id`. */
+  const wayNodes = id => p.evaluate(i => window.p4.graph.ways.get(i).nodes.map(n => n.id), id);
+  /** Lat/lon of node `id`. */
+  const pos = id => p.evaluate(i => {
+    const n = window.p4.graph.nodes.get(i);
+    return [n.lat, n.lon];
+  }, id);
+
+  const jlat = 31.7770;
+  const jlon = 35.2165;
+  await openAt(jlat, jlon);
+  const way = await p.evaluate(() => {
+    const { graph, view, renderer } = window.p4;
+    const v = view.view();
+    const inView = n => {
+      const q = view.map.project([n.lon, n.lat]);
+      return q.x > 80 && q.y > 80 && q.x < v.width - 80 && q.y < v.height - 80;
+    };
+    for (const w of graph.ways.values()) {
+      if (!w.tags.highway || w.nodes.length < 5 || w.isArea() || w.parentRelations.length > 0 || !w.nodes.every(inView)) continue;
+      const mid = w.nodes.slice(1, -1).filter(n => n.parents.size === 1 && !n.hasInterestingTags());
+      if (mid.length > 1) return w.id;
+    }
+    return null;
+  });
+  check('found a way of five nodes or more in view, not in a relation', !!way, String(way));
+  await selectWay(way);
+  const nodes0 = await wayNodes(way);
+  const n1 = nodes0[1];
+  const p1 = await pos(n1);
+  const s1 = await at(n1);
+  await hover(s1);
+  await p.mouse.down();
+  for (let i = 1; i <= 5; i++) await p.mouse.move(box.x + s1.x + i * 8, box.y + s1.y + i * 4);
+  await p.mouse.up();
+  await frame();
+  e = await edit();
+  const moved = await pos(n1);
+  check('dragging a node of the selected way moves it and selects it', e.state === 'SelectedWayNode' && e.selected[0] === `node/${n1}` && moved[1] > p1[1] && moved[0] < p1[0], JSON.stringify({ e, p1, moved }));
+  await key('z');
+  check('one Z puts the dragged node back', JSON.stringify(await pos(n1)) === JSON.stringify(p1));
+  await hover(s1);
+  await p.mouse.down();
+  for (let i = 1; i <= 5; i++) await p.mouse.move(box.x + s1.x + i * 8, box.y + s1.y + i * 4);
+  await key('Escape');
+  await p.mouse.up();
+  await frame();
+  check('Esc while dragging a node puts it back', JSON.stringify(await pos(n1)) === JSON.stringify(p1));
+
+  await selectWay(way);
+  await click(await at(n1));
+  await key('Period');
+  e = await edit();
+  check('"." selects the next node of the way', e.selected[0] === `node/${nodes0[2]}`, JSON.stringify(e));
+  await key('Comma');
+  await key('Comma');
+  e = await edit();
+  check('"," selects the previous node', e.selected[0] === `node/${nodes0[0]}`, JSON.stringify(e));
+  await key('Period', true);
+  e = await edit();
+  check('Shift+"." moves ten nodes on, stopping at the end', e.selected[0] === `node/${nodes0[Math.min(10, nodes0.length - 1)]}`, JSON.stringify(e));
+  await key('w');
+  e = await edit();
+  check('W selects the way of the selected node', e.state === 'SelectedWay' && e.selected[0] === `way/${way}`, JSON.stringify(e));
+  await key('v');
+  check('V reverses the selected way', JSON.stringify(await wayNodes(way)) === JSON.stringify(nodes0.slice().reverse()));
+  await key('z');
+  await click(await at(n1));
+  await key('Minus');
+  e = await edit();
+  const minus = await p.evaluate(i => window.p4.graph.nodes.get(i).deleted, n1);
+  check('"-" takes an untagged node out of its only way and deletes it', e.state === 'SelectedWay' && minus && !(await wayNodes(way)).includes(n1), JSON.stringify(e));
+  await key('z');
+  check('Z puts the node back in its place', JSON.stringify(await wayNodes(way)) === JSON.stringify(nodes0));
+  await click(await at(nodes0[2]));
+  await key('Delete');
+  check('Delete deletes the selected node of a way', await p.evaluate(i => window.p4.graph.nodes.get(i).deleted, nodes0[2]) && (await edit()).state === 'SelectedWay');
+  await key('z');
+
+  await click(await onWay(way), ['Shift']);
+  e = await edit();
+  check('Shift+click on the selected way adds a node to it and selects the node', e.state === 'SelectedWayNode' && (await wayNodes(way)).length === nodes0.length + 1 && e.nodes === 1, JSON.stringify(e));
+  await key('z');
+
+  await selectWay(way);
+  const before2 = await Promise.all(nodes0.map(pos));
+  const grab = await onWay(way);
+  await hover(grab);
+  await p.mouse.down();
+  await new Promise(r => setTimeout(r, 400));
+  for (let i = 1; i <= 5; i++) await p.mouse.move(box.x + grab.x + i * 6, box.y + grab.y + i * 6);
+  await p.mouse.up();
+  await frame();
+  const after2 = await Promise.all(nodes0.map(pos));
+  const shifts = after2.map((q, i) => [q[0] - before2[i][0], q[1] - before2[i][1]]);
+  check('dragging the selected way moves all its nodes alike', shifts.every(d => d[0] < 0 && d[1] > 0 && Math.abs(d[0] - shifts[0][0]) < 1e-9 && Math.abs(d[1] - shifts[0][1]) < 1e-9), JSON.stringify(shifts[0]));
+  await key('z');
+  check('one Z moves the way back', JSON.stringify(await Promise.all(nodes0.map(pos))) === JSON.stringify(before2));
+
+  await selectWay(way);
+  const s2 = await at(nodes0[2]);
+  await click(s2, ['Shift']);
+  e = await edit();
+  check('Shift+click on a node of the selected way starts a new way from it', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0][0] === nodes0[2], JSON.stringify(e));
+  await click(await at(nodes0[3]));
+  await key('f');
+  e = await edit();
+  check('F follows the way that the last two nodes are on', e.ways[0].join() === nodes0.slice(2, 5).join(), JSON.stringify(e));
+  await key('Escape');
+  for (let i = 0; i < 3; i++) await key('z');
+  e = await edit();
+  check('undoing the new way leaves the nodes it started from as they were', e.ways.length === 0 && await p.evaluate(ids => ids.every(i => !window.p4.graph.nodes.get(i).modified && !window.p4.graph.nodes.get(i).deleted), nodes0), JSON.stringify(e));
+
+  await selectWay(way);
+  await click(s2, ['Shift']);
+  await key('Escape');
+  e = await edit();
+  check('Esc right after starting a way from a node leaves nothing to undo', e.state === 'NoSelection' && e.ways.length === 0 && !(await p.evaluate(() => window.p4.undo.canUndo())), JSON.stringify(e));
+
+  await selectWay(way);
+  await click(s2, ['Shift']);
+  await click(await freeNear({ x: s2.x + 60, y: s2.y - 60 }));
+  for (let i = 0; i < 2; i++) await key('z');
+  for (let i = 0; i < 2; i++) await key('Z', true);
+  e = await edit();
+  const linked = await p.evaluate(([w, n]) => {
+    const { graph } = window.p4;
+    const nw = [...graph.ways.values()].find(x => x.id < 0 && !x.deleted);
+    return { nodes: nw?.nodes.map(x => x.id), linked: nw ? graph.nodes.get(n).parents.has(nw) : false, w };
+  }, [way, nodes0[2]]);
+  check('undoing and redoing a way started from a node keeps them linked, unlike Potlatch 3', linked.nodes?.[0] === nodes0[2] && linked.nodes.length === 2 && linked.linked, JSON.stringify(linked));
+  await selectWay(way);
+  await key('Delete', true);
+  const kept = await p.evaluate(n => window.p4.graph.nodes.get(n).deleted, nodes0[2]);
+  check('deleting the old way then keeps the node the new way uses, so the upload has no missing node', !kept);
+  await p.close();
+
+  await openAt(31.7770, 35.2165);
+  const e1 = await freeNear({ x: 400, y: 400 });
+  await click(e1);
+  await click(await freeNear({ x: e1.x + 70, y: e1.y + 30 }));
+  await key('z');
+  e = await edit();
+  check('Z after two clicks on empty map leaves no new node, unlike Potlatch 3', e.ways.length === 0 && e.nodes === 0, JSON.stringify(e));
+  await key('Z', true);
+  e = await edit();
+  check('Shift+Z then brings back the way with both nodes', e.ways.length === 1 && e.ways[0].length === 2 && e.nodes === 2, JSON.stringify(e));
+  await p.close();
+
+  /** Open the Jerusalem data centred on what `find` returns from the data: { lat, lon, ... }. */
+  const openFound = async find => {
+    const r = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
+    const found = await r.p.evaluate(find);
+    await r.p.close();
+    if (found) await openAt(found.lat, found.lon);
+    return found;
+  };
+  const cross = await openFound(() => {
+    const { graph } = window.p4;
+    for (const n of graph.nodes.values()) {
+      const ws = n.parentWays.filter(w => w.tags.highway && !w.isArea());
+      if (ws.length !== 2 || n.parentWays.length !== 2) continue;
+      const [wa, wb] = ws;
+      const i = wa.nodes.indexOf(n);
+      if (i > 0 && i < wa.nodes.length - 1 && wa.hasOnceOnly(n) && wb.hasOnceOnly(n)) return { lat: n.lat, lon: n.lon, node: n.id, wa: wa.id, wb: wb.id };
+    }
+    return null;
+  });
+  check('found a node in the middle of one way that is on another', !!cross, JSON.stringify(cross));
+  await selectWay(cross.wa);
+  await click(await at(cross.node));
+  e = await edit();
+  check('a click on a node of the selected way selects the node', e.state === 'SelectedWayNode' && e.selected[0] === `node/${cross.node}`, JSON.stringify(e));
+  await key('Slash');
+  e = await edit();
+  check('"/" selects the next way through the node', e.state === 'SelectedWay' && e.selected[0] === `way/${cross.wb}`, JSON.stringify(e));
+  await selectWay(cross.wa);
+  await click(await at(cross.node));
+  await key('j', true);
+  const unjoined = await p.evaluate(c => window.p4.graph.ways.get(c.wb).nodes.some(x => x.id < 0) && window.p4.graph.nodes.get(c.node).parentWays.length === 1, cross);
+  check('Shift+J gives the other way its own node', unjoined);
+  await key('j');
+  const rejoined = await p.evaluate(c => {
+    const { graph } = window.p4;
+    const shared = graph.ways.get(c.wa).nodes.filter(n => n.parents.has(graph.ways.get(c.wb)));
+    return { shared: shared.map(n => n.id), old: graph.nodes.get(c.node).deleted };
+  }, cross);
+  check('J merges the node into the node at the same place, which stays, as in Potlatch 3', rejoined.shared.length === 1 && rejoined.shared[0] < 0 && rejoined.old, JSON.stringify(rejoined));
+  await p.close();
+
+  const [wa, wb] = [4719649, 44281088];
+  await openFound(() => {
+    const n = window.p4.graph.nodes.get(30054882);
+    return { lat: n.lat, lon: n.lon };
+  });
+  await selectWay(wa);
+  await click(await onWay(wb), ['Control']);
+  e = await edit();
+  check('Ctrl+click adds a way to the selection', e.state === 'SelectedMultiple' && e.selected.join() === `way/${wa},way/${wb}`, JSON.stringify(e));
+  await key('j');
+  const merged = await p.evaluate(([a, b]) => ({ a: window.p4.graph.ways.get(a).deleted, b: window.p4.graph.ways.get(b).deleted, state: window.p4.controller.state.constructor.name, status: document.getElementById('status').textContent }), [wa, wb]);
+  check('J merges the selected ways into the older one, and says so', !merged.a && merged.b && merged.state === 'SelectedWay' && merged.status.startsWith('2 ways merged'), JSON.stringify(merged));
+  await key('z');
+  check('Z splits them again', !(await p.evaluate(b => window.p4.graph.ways.get(b).deleted, wb)));
+  await p.close();
+
+  const member = await openFound(() => {
+    const { graph } = window.p4;
+    const rel = graph.relations.get(14630162);
+    for (const m of rel.members) {
+      const w = m.type === 'way' && graph.ways.get(m.ref);
+      if (!w || w.nodes.length < 3 || w.nodes[1].parentWays.length !== 1) continue;
+      return { lat: w.nodes[1].lat, lon: w.nodes[1].lon, way: w.id, node: w.nodes[1].id, members: rel.members.length };
+    }
+    return null;
+  });
+  check('found a way of route relation 14630162 in view', !!member, JSON.stringify(member));
+  await p.evaluate(w => window.p4.controller.select([window.p4.graph.ways.get(w)]), member.way);
+  await frame();
+  await click(await at(member.node));
+  await key('x');
+  const split = await p.evaluate(m => {
+    const { graph } = window.p4;
+    const rel = graph.relations.get(14630162);
+    const i = rel.members.findIndex(x => x.ref === m.way);
+    return { count: rel.members.length, next: rel.members[i + 1]?.ref, prev: rel.members[i - 1]?.ref };
+  }, member);
+  check('X on a route member adds the new way to the route next to the old one', split.count === member.members + 1 && (split.next < 0 || split.prev < 0), JSON.stringify(split));
+  await key('z');
+  check('Z takes it out again', (await p.evaluate(() => window.p4.graph.relations.get(14630162).members.length)) === member.members);
+
+  await key('d');
+  const dimmed = await p.evaluate(() => window.p4.view.canvas.style.opacity);
+  await key('d');
+  check('D dims the data and D again restores it, as in Potlatch 3', dimmed === '0.3' && (await p.evaluate(() => window.p4.view.canvas.style.opacity)) === '');
+  await click(await freeNear({ x: 640, y: 380 }));
+  await key('Escape');
+  const c0 = await p.evaluate(() => window.p4.view.map.project(window.p4.view.map.getCenter()).x);
+  const ll0 = await p.evaluate(() => window.p4.view.map.getCenter().toArray());
+  await key('ArrowRight');
+  await new Promise(r => setTimeout(r, 600));
+  const ll1 = await p.evaluate(ll => window.p4.view.map.project(ll).x, ll0);
+  check('an arrow key pans by 100 pixels', Math.abs(c0 - ll1 - 100) < 1, `${c0} -> ${ll1}`);
+  const z0e = await p.evaluate(() => window.p4.view.zoom);
+  await key('PageUp');
+  await new Promise(r => setTimeout(r, 600));
+  check('Page Up zooms in', (await p.evaluate(() => window.p4.view.zoom)) > z0e);
   await p.close();
 } finally {
   await browser.close();

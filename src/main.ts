@@ -1,3 +1,4 @@
+import { EditController, NoSelection } from './edit/controller';
 import { apiKeyName, availableBackgrounds, BACKGROUNDS, defaultApiKey, INDEX_IDS, INDEX_URL, parseIndex, setApiKey, storedApiKey, type Background } from './map/backgrounds';
 import { MapView, ZOOM_OFFSET } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
@@ -239,17 +240,19 @@ async function loadBox(box: Box): Promise<void> {
 }
 
 /**
- * Show the selected entity's tags, under a link to the entity on openstreetmap.org. As in Potlatch 3, an outer way of
+ * Show the selected entity's tags, under a link to the entity on openstreetmap.org once it is there. As in Potlatch 3, an outer way of
  * a multipolygon shows the multipolygon's tags when it has none of its own, and a drop-down switches between them.
  */
 function showInfo(entity: Entity | null, shown?: Entity): void {
   if (!entity) { infoEl.style.display = 'none'; return; }
   const choices: Entity[] = entity instanceof Way ? [entity, ...entity.findParentRelationsOfType('multipolygon', 'outer')] : [entity];
   const current = shown ?? (choices.length > 1 && !entity.hasInterestingTags() ? choices[1] : entity);
-  const link = document.createElement('a');
-  link.href = `https://www.openstreetmap.org/${current.type}/${current.id}`;
-  link.target = '_blank';
-  link.rel = 'noopener';
+  const link = document.createElement(current.id > 0 ? 'a' : 'span');
+  if (link instanceof HTMLAnchorElement) {
+    link.href = `https://www.openstreetmap.org/${current.type}/${current.id}`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+  }
   link.textContent = `${current.type} ${current.id}`;
   const heading: (HTMLElement | string)[] = [link];
   if (choices.length > 1) {
@@ -321,19 +324,39 @@ view.setDimming(dimBox.checked);
 const fullscreenButton = document.getElementById('fullscreen')!;
 fullscreenButton.hidden = !document.fullscreenEnabled;
 fullscreenButton.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+const controller = new EditController(graph, undo, renderer, {
+  toLatLon: (x, y) => {
+    const ll = view.map.unproject([x, y]);
+    return { lat: ll.lat, lon: ll.lng };
+  },
+  toPoint: (lat, lon) => view.map.project([lon, lat]),
+  bounds: () => view.bounds(),
+  panTo: (lat, lon) => view.map.panTo([lon, lat]),
+  redraw: () => view.redraw(),
+  redrawDrag: () => view.redrawDrag()
+});
+controller.onSelectionChange = sel => {
+  showInfo(sel.length === 1 ? sel[0] : null);
+  updateHash();
+};
+controller.onAlert = status;
+view.onMouse = (e, entity) => controller.mouseEvent(e, entity);
+view.drawDrag = ctx => controller.state.drawDrag(ctx);
 undo.onChange = () => {
   renderer.invalidate();
   view.redraw();
+  queueMicrotask(() => {
+    if (controller.state.selection.some(e => e.deleted)) controller.setState(new NoSelection());
+  });
 };
-view.map.getCanvasContainer().addEventListener('keydown', e => {
-  if (e.keyCode !== 90 || e.ctrlKey || e.altKey || e.metaKey) return;
-  if (e.shiftKey) undo.redo();
-  else undo.undo();
+document.addEventListener('keydown', e => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
+  if (controller.keyEvent(e)) {
+    e.preventDefault();
+  } else if (e.keyCode === 68 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    view.toggleDataDimming();
+  }
 });
-view.onSelect = entity => {
-  showInfo(entity);
-  updateHash();
-};
 
 /** Labels are drawn on a canvas, which does not wait for web fonts, so redraw once all DejaVu faces have loaded. */
 const fonts = Promise.all(['', 'bold ', 'italic ', 'italic bold '].map(f => document.fonts.load(`${f}12px DejaVu`))).then(() => view.redraw());
@@ -359,7 +382,7 @@ const ready = (async () => {
     } else {
       await loadData();
     }
-    view.select(entity ?? null);
+    controller.select(entity ? [entity] : []);
   } else if (fixture) {
     graph.loadJSON(await (await fetch(fixture)).json());
     renderer.invalidate();
@@ -372,13 +395,14 @@ const ready = (async () => {
   const select = params.get('select');
   if (select) {
     const [type, id] = select.split('/');
-    view.select(graph.entity(type as 'way', Number(id)) ?? null);
+    const entity = graph.entity(type as 'way', Number(id));
+    controller.select(entity ? [entity] : []);
   }
 })();
 
 /** Test hook: resolves when the stylesheet and data are loaded and the map is idle. */
 (window as unknown as { p4: unknown }).p4 = {
-  view, graph, renderer, undo,
+  view, graph, renderer, undo, controller,
   ready: () => ready.then(() => new Promise<void>(resolve => {
     const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && view.drawn ? resolve() : setTimeout(check, 100));
     check();
