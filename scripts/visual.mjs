@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Compare screenshots of fixed views with approved images in test/baselines, in headless Chrome with
- * recorded OSM API data. A view fails when more than MAX_DIFF of its pixels differ; its screenshot and a
+ * Compare screenshots of fixed views, some with a selection or a way being drawn, with approved images in
+ * test/baselines, in headless Chrome with recorded OSM API data. A view fails when more than MAX_DIFF of its pixels differ; its screenshot and a
  * diff image are written to screenshots/visual/. Pass --update to approve the current output as the baselines.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,7 +17,32 @@ const VIEWS = {
   'jerusalem-z18-enhanced': '?bg=none&zoom=18&lat=31.7770&lon=35.2165&style=Enhanced',
   'jerusalem-z18-selected': '?bg=none&way=1078556618',
   'deadsea-z16': '?bg=none&zoom=16&lat=31.6121&lon=35.5649',
-  'deadsea-relation': '?bg=none&relation=9351124'
+  'deadsea-relation': '?bg=none&relation=9351124',
+  'jerusalem-z18-node': '?bg=none&way=1078556618',
+  'jerusalem-z18-multiple': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
+  'jerusalem-z18-drawing': '?bg=none&zoom=18&lat=31.7770&lon=35.2165'
+};
+/** Edits made before a view's screenshot, run in the page. */
+const SETUP = {
+  'jerusalem-z18-node': () => {
+    const { controller, graph } = window.p4;
+    controller.select([graph.ways.get(1078556618).nodes[1]]);
+  },
+  'jerusalem-z18-multiple': () => {
+    const { controller, graph } = window.p4;
+    controller.select([graph.ways.get(1078556618), graph.ways.get(4719645)]);
+  },
+  'jerusalem-z18-drawing': () => {
+    const { controller, view } = window.p4;
+    /** A mouse event at map pixels over nothing. */
+    const mouse = (type, x, y) => {
+      const ll = view.map.unproject([x, y]);
+      controller.mouseEvent({ type, x, y, lat: ll.lat, lon: ll.lng, shiftKey: false, ctrlKey: false, altKey: false }, null);
+    };
+    mouse('up', 500, 300);
+    mouse('up', 600, 320);
+    mouse('move', 650, 400);
+  }
 };
 /** Share of pixels allowed to differ, for anti-aliasing differences between machines. */
 const MAX_DIFF = 0.005;
@@ -44,6 +69,7 @@ try {
     await page.evaluate(() => window.p4.ready());
     await new Promise(r => setTimeout(r, 700));
     await page.evaluate(() => window.p4.ready());
+    if (SETUP[name]) await page.evaluate(SETUP[name]);
     await page.evaluate(() => document.fonts.ready);
     await new Promise(r => setTimeout(r, 300));
     // The map and overlay canvases are read directly, since a screenshot can catch the page before it is composited.
@@ -55,6 +81,7 @@ try {
       const ctx = out.getContext('2d');
       ctx.drawImage(view.map.getCanvas(), 0, 0, out.width, out.height);
       ctx.drawImage(view.canvas, 0, 0);
+      ctx.drawImage(view.dragCanvas, 0, 0);
       return out.toDataURL('image/png').split(',')[1];
     }), 'base64'));
     await page.close();

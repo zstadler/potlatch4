@@ -118,7 +118,7 @@ export class EditController {
     const sel = this.renderer.selection;
     sel.selected = s.selection[0] ?? null;
     sel.multiple = s.selection.slice(1);
-    sel.way = s.selectedWay;
+    sel.way = s.shownWay;
     sel.hoverWay = s.hoverWay;
     this.map.redraw();
     this.map.redrawDrag();
@@ -245,6 +245,11 @@ export abstract class ControllerState {
   /** The way that is selected, or whose node is selected. */
   get selectedWay(): Way | null {
     return this.firstSelected instanceof Way ? this.firstSelected : null;
+  }
+
+  /** The way whose nodes are shown. */
+  get shownWay(): Way | null {
+    return this.selectedWay;
   }
 
   /** A way whose nodes are shown while hovering. */
@@ -674,6 +679,11 @@ export class SelectedMultiple extends ControllerState {
     }
     if (event.type === 'up' && this.selection.includes(focusOf(entity)!)) return this;
     return this.sharedMouseEvents(event, entity) ?? this;
+  }
+
+  /** No way shows its nodes, as in Potlatch 3. */
+  override get shownWay(): Way | null {
+    return null;
   }
 
   /** J merges the selected ways. */

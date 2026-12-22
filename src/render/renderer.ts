@@ -27,7 +27,7 @@ export interface Selection {
   hover: Entity | null;
   /** Further entities selected together with `selected`. */
   multiple?: Entity[];
-  /** The way whose nodes are shown as its vertices: the way of a selected node, or the way being drawn. */
+  /** The way whose nodes are shown as its vertices, if any; without it, a selected way's nodes are shown. */
   way?: Way | null;
   /** A way that drawing hovers over, whose nodes are shown (Potlatch 3 hoverway). */
   hoverWay?: Way | null;
@@ -189,7 +189,7 @@ export class Renderer {
     const buckets: LayerBucket[] = [];
     for (let l = MIN_LAYER; l <= MAX_LAYER; l++) buckets.push({ fill: new Map(), casing: [], stroke: new Map(), names: [], wayHits: [], nodeHits: [] });
     const bucket = (layer: number) => buckets[Math.min(Math.max(Math.round(layer) || 0, MIN_LAYER), MAX_LAYER) - MIN_LAYER];
-    const selectedWay = this.selection.way ?? (this.selection.selected instanceof Way ? this.selection.selected : null);
+    const selectedWay = this.selection.way !== undefined ? this.selection.way : this.selection.selected instanceof Way ? this.selection.selected : null;
     const hoverWay = this.selection.hoverWay ?? null;
     const vertexLayers = new Map<Node, number>();
 
