@@ -1001,7 +1001,9 @@ export class MergeWaysAction extends CompositeUndoableAction {
 /**
  * Split a way at a node index: a new way gets the nodes from there on, and the way's relations (except turn
  * restrictions whose via node is not in it). A turn restriction whose via node stays only in the new way loses the
- * old way (Potlatch 3 SplitWayAction).
+ * old way (Potlatch 3 SplitWayAction). The new way goes before the old one when the nearest way member before it has
+ * the old way's last node, or the nearest one after it has its first node; Potlatch 3 looks at every member, and so
+ * puts it in the wrong place in a route that passes the way's ends again.
  */
 export class SplitWayAction extends CompositeUndoableAction {
   newWay: Way | null = null;
@@ -1036,13 +1038,14 @@ export class SplitWayAction extends CompositeUndoableAction {
         const m = o.relation.members[i];
         return m.type === 'way' ? graph(o.relation).ways.get(m.ref) : undefined;
       };
-      let backwards = false;
-      for (let offset = 1; o.position - offset >= 0 || o.position + offset < o.relation.members.length; offset++) {
-        const preceding = o.position - offset >= 0 ? memberWay(o.position - offset) : undefined;
-        if (preceding && preceding.nodes.includes(way.nodes[way.nodes.length - 1])) backwards = true;
-        const subsequent = o.position + offset < o.relation.members.length ? memberWay(o.position + offset) : undefined;
-        if (subsequent && subsequent.nodes.includes(way.nodes[0])) backwards = true;
-      }
+      const nearest = (step: number) => {
+        for (let i = o.position + step; i >= 0 && i < o.relation.members.length; i += step) {
+          const w = memberWay(i);
+          if (w) return w;
+        }
+        return undefined;
+      };
+      const backwards = !!nearest(-1)?.nodes.includes(way.nodes[way.nodes.length - 1]) || !!nearest(1)?.nodes.includes(way.nodes[0]);
       o.relation.insertMember(backwards ? o.position : o.position + 1, { type: 'way', ref: newWay.id, role: o.role }, this.push);
     }
     way.deleteNodesFrom(this.nodeIndex + 1, this.push);

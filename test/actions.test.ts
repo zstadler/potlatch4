@@ -253,6 +253,19 @@ describe('Step 2 actions (Potlatch 3 halcyon/connection/actions)', () => {
     expect(g.relations.get(20)!.members.map(m => `${m.type}${m.ref}`)).toEqual(['way10', 'way-1', 'node5']);
   });
 
+  it('orders the new way by the nearest way members, also in a route that comes back the same way, unlike Potlatch 3', () => {
+    const g = small();
+    g.loadJSON({ elements: [
+      { type: 'relation', id: 21, version: 1, tags: { type: 'route' }, members: [10, 11, 11, 10].map(ref => ({ type: 'way', ref, role: '' })) }
+    ] } as never);
+    const undo = new UndoStack();
+    const before = snapshot(g);
+    split(g, undo, 10, 1);
+    expect(g.relations.get(21)!.members.map(m => m.ref)).toEqual([10, -1, 11, 11, -1, 10]);
+    undo.undo();
+    expect(snapshot(g)).toBe(before);
+  });
+
   it('keeps each part of a split way in the turn restrictions whose via node it has', () => {
     const g = small();
     g.loadJSON({ elements: [
