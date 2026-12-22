@@ -72,6 +72,7 @@ export class MapView {
     this.map.on('render', () => this.drawIfChanged());
     this.map.on('resize', () => this.redraw());
     this.map.on('mousemove', e => {
+      if (this.press) return;
       const hit = this.renderer.hitTest(e.point.x, e.point.y);
       this.map.getCanvas().style.cursor = hit ? 'pointer' : '';
       if (hit !== this.renderer.selection.hover) {
@@ -175,6 +176,11 @@ export class MapView {
     this.sizeCanvas(this.dragCanvas, v.width, v.height, dpr);
     this.dragCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.dragCtx.clearRect(0, 0, v.width, v.height);
+    if (this.renderer.dragged.size > 0) {
+      this.dragCtx.translate(this.renderer.dragOffset.x, this.renderer.dragOffset.y);
+      this.renderer.draw(this.dragCtx, v, true);
+      this.dragCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
     this.drawDrag(this.dragCtx);
   }
 

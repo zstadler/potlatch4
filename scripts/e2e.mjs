@@ -436,8 +436,32 @@ try {
   e = await edit();
   const moved = await pos(n1);
   check('dragging a node of the selected way moves it and selects it', e.state === 'SelectedWayNode' && e.selected[0] === `node/${n1}` && moved[1] > p1[1] && moved[0] < p1[0], JSON.stringify({ e, p1, moved }));
+  const dropped = await p.evaluate(([x, y, n]) => window.p4.renderer.hitTest(x, y)?.id === n, [s1.x + 40, s1.y + 20, n1]);
+  check('the dragged node is drawn where it was dropped', dropped);
   await key('z');
   check('one Z puts the dragged node back', JSON.stringify(await pos(n1)) === JSON.stringify(p1));
+  await p.evaluate(() => {
+    const r = window.p4.renderer;
+    const draw = r.draw.bind(r);
+    window.draws = [];
+    r.draw = (ctx, v, d) => {
+      window.draws.push(d ? 'drag' : 'main');
+      draw(ctx, v, d);
+    };
+  });
+  await hover(s1);
+  await p.mouse.down();
+  for (let i = 1; i <= 5; i++) {
+    await p.mouse.move(box.x + s1.x + i * 8, box.y + s1.y + i * 4);
+    await frame();
+  }
+  const during = await p.evaluate(([w, n]) => ({ way: window.p4.renderer.dragged.has(window.p4.graph.ways.get(w)), node: window.p4.renderer.dragged.has(window.p4.graph.nodes.get(n)), draws: window.draws.splice(0) }), [way, n1]);
+  await p.mouse.up();
+  await frame();
+  const afterDrag = await p.evaluate(() => ({ dragged: window.p4.renderer.dragged.size, draws: window.draws.splice(0) }));
+  check('while a node is dragged, only its ways are redrawn, on their own layer', during.way && during.node && during.draws.filter(d => d === 'main').length === 1 && during.draws.filter(d => d === 'drag').length >= 4, JSON.stringify(during));
+  check('after the drag they are drawn with the rest again', afterDrag.dragged === 0 && afterDrag.draws.includes('main'), JSON.stringify(afterDrag));
+  await key('z');
   await hover(s1);
   await p.mouse.down();
   for (let i = 1; i <= 5; i++) await p.mouse.move(box.x + s1.x + i * 8, box.y + s1.y + i * 4);
@@ -445,6 +469,22 @@ try {
   await p.mouse.up();
   await frame();
   check('Esc while dragging a node puts it back', JSON.stringify(await pos(n1)) === JSON.stringify(p1));
+
+  await p.evaluate(() => window.p4.controller.select([]));
+  await frame();
+  const mid = await onWay(way);
+  /** The colour of the data layer at `mid`. */
+  const colour = () => p.evaluate(q => {
+    const c = window.p4.view.canvas;
+    const k = c.width / c.clientWidth;
+    return [...c.getContext('2d').getImageData(q.x * k, q.y * k, 1, 1).data].join();
+  }, mid);
+  const plain = await colour();
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('highway', 'motorway', window.p4.undo.addAction), way);
+  await frame();
+  const motorway = await colour();
+  await key('z');
+  check('a tag change is drawn at once, and so is its undo', plain !== motorway && (await colour()) === plain, `${plain} -> ${motorway}`);
 
   await selectWay(way);
   await click(await at(n1));

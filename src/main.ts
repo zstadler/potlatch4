@@ -343,8 +343,9 @@ controller.onAlert = status;
 view.onMouse = (e, entity) => controller.mouseEvent(e, entity);
 view.drawDrag = ctx => controller.state.drawDrag(ctx);
 undo.onChange = () => {
-  renderer.invalidate();
-  view.redraw();
+  renderer.invalidateEdits();
+  if (renderer.dragged.size > 0) view.redrawDrag();
+  else view.redraw();
   queueMicrotask(() => {
     if (controller.state.selection.some(e => e.deleted)) controller.setState(new NoSelection());
   });

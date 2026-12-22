@@ -86,7 +86,11 @@ export class Renderer {
   selection: Selection = { selected: null, hover: null };
   images = new Map<string, HTMLImageElement>();
   onImageLoad: () => void = () => {};
-  private projected = new Map<Node, [number, number]>();
+  /** Ways and nodes being dragged: `draw` leaves them out, and draws only them when asked, on the drag layer. */
+  dragged = new Set<Entity>();
+  /** How far the dragged entities are drawn from their places, in pixels. */
+  dragOffset = { x: 0, y: 0 };
+  private projected = new Map<Node, [number, number, number, number]>();
   private styleCache = new Map<Entity, { key: string; sl: StyleList; tags: StyleTags }>();
   private areaStyleCache = new Map<Entity, { key: string; sl: StyleList; tags: StyleTags }>();
   private rings = new Map<Relation, Polygon[]>();
@@ -112,6 +116,11 @@ export class Renderer {
     this.rings.clear();
   }
 
+  /** Forget what an edit may have changed: projections and styles check their node's position and tags themselves. */
+  invalidateEdits(): void {
+    this.rings.clear();
+  }
+
   /** Start loading an icon or fill image referenced by the stylesheet. */
   private loadImage(file: string): void {
     if (this.images.has(file)) return;
@@ -121,14 +130,13 @@ export class Renderer {
     this.images.set(file, img);
   }
 
-  /** Projected position of a node, cached. */
+  /** Projected position of a node, cached while the node stays in place. */
   private project(n: Node): [number, number] {
-    let p = this.projected.get(n);
-    if (!p) {
-      p = mercator(n.lon, n.lat);
-      this.projected.set(n, p);
-    }
-    return p;
+    const p = this.projected.get(n);
+    if (p && p[2] === n.lat && p[3] === n.lon) return [p[0], p[1]];
+    const [x, y] = mercator(n.lon, n.lat);
+    this.projected.set(n, [x, y, n.lat, n.lon]);
+    return [x, y];
   }
 
   /** Mercator x of a node relative to the view centre, wrapped across the antimeridian. */
@@ -160,9 +168,9 @@ export class Renderer {
     return !(x1 < -halfW || x0 > halfW || y1 < -halfH || y0 > halfH);
   }
 
-  /** StyleList for an entity with its state classes, cached per zoom and state. */
+  /** StyleList for an entity with its state classes, cached per zoom, state and tags. */
   private styles(entity: Entity, baseTags: StyleTags, classes: string[], zoom: number, styleUntagged = true, cache: Map<Entity, { key: string; sl: StyleList; tags: StyleTags }> = this.styleCache, cacheKey: Entity = entity): { sl: StyleList; tags: StyleTags } {
-    const key = `${zoom}|${classes.join(',')}`;
+    const key = `${zoom}|${classes.join(',')}|${JSON.stringify(baseTags)}`;
     const cached = cache.get(cacheKey);
     if (cached && cached.key === key) return cached;
     const tags: StyleTags = { ...baseTags };
@@ -173,10 +181,10 @@ export class Renderer {
     return entry;
   }
 
-  /** Draw everything visible in `view` onto `ctx`. */
-  draw(ctx: CanvasRenderingContext2D, view: View): void {
+  /** Draw everything visible in `view` onto `ctx` except the dragged entities, or with `dragged`, only those. */
+  draw(ctx: CanvasRenderingContext2D, view: View, dragged = false): void {
     ctx.clearRect(0, 0, view.width, view.height);
-    this.hits = [];
+    if (!dragged) this.hits = [];
     if (!this.ruleset) return;
     const buckets: LayerBucket[] = [];
     for (let l = MIN_LAYER; l <= MAX_LAYER; l++) buckets.push({ fill: new Map(), casing: [], stroke: new Map(), names: [], wayHits: [], nodeHits: [] });
@@ -185,18 +193,22 @@ export class Renderer {
     const hoverWay = this.selection.hoverWay ?? null;
     const vertexLayers = new Map<Node, number>();
 
-    for (const rel of this.graph.relations.values()) {
-      if (rel.tags.type === 'multipolygon' && !rel.deleted) this.drawMultipolygon(rel, view, bucket);
+    if (!dragged) {
+      for (const rel of this.graph.relations.values()) {
+        if (rel.tags.type === 'multipolygon' && !rel.deleted) this.drawMultipolygon(rel, view, bucket);
+      }
     }
 
-    for (const way of this.graph.ways.values()) {
-      if (way.nodes.length === 0 || !this.visible(way.nodes, view)) continue;
+    const ways = dragged ? [...this.dragged].filter(e => e instanceof Way) : this.graph.ways.values();
+    for (const way of ways) {
+      if (way.nodes.length === 0 || this.dragged.has(way) !== dragged || !this.visible(way.nodes, view)) continue;
       const layer = this.drawWay(way, view, bucket);
       for (const n of way.nodes) if (!vertexLayers.has(n)) vertexLayers.set(n, layer);
     }
 
-    for (const node of this.graph.nodes.values()) {
-      if (node.deleted || !this.visible([node], view)) continue;
+    const nodes = dragged ? [...this.dragged].filter(e => e instanceof Node) : this.graph.nodes.values();
+    for (const node of nodes) {
+      if (node.deleted || this.dragged.has(node) !== dragged || !this.visible([node], view)) continue;
       const inWay = node.hasParentWays;
       if (inWay && !vertexLayers.has(node)) continue;
       const classes: string[] = [];
@@ -218,7 +230,7 @@ export class Renderer {
       for (const k of [...b.stroke.keys()].sort((p, q) => p - q)) for (const op of b.stroke.get(k)!) op(ctx);
       for (const op of b.names) op(ctx);
     }
-    for (const b of buckets) this.hits.push(...b.wayHits, ...b.nodeHits);
+    if (!dragged) for (const b of buckets) this.hits.push(...b.wayHits, ...b.nodeHits);
   }
 
   /** Add one way's drawing operations to the layer buckets; returns its OSM layer. */

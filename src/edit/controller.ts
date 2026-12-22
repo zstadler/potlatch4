@@ -125,6 +125,28 @@ export class EditController {
     this.onSelectionChange(s.selection);
   }
 
+  /**
+   * Draw `entities`, with the nodes of their ways, on the drag layer until `endDrag`, so that each mouse move redraws
+   * only them.
+   */
+  startDrag(entities: Entity[]): void {
+    const dragged = this.renderer.dragged;
+    for (const e of entities) {
+      dragged.add(e);
+      if (e instanceof Way) for (const n of e.nodes) dragged.add(n);
+    }
+    this.map.redraw();
+  }
+
+  /** Draw the dragged entities with the others again. */
+  endDrag(): void {
+    if (this.renderer.dragged.size === 0) return;
+    this.renderer.dragged.clear();
+    this.renderer.dragOffset = { x: 0, y: 0 };
+    this.map.redraw();
+    this.map.redrawDrag();
+  }
+
   /** The lat/lon at the last mouse position. */
   mouseLatLon(): { lat: number; lon: number } {
     return this.map.toLatLon(this.mouse.x, this.mouse.y);
@@ -776,6 +798,7 @@ export class DragWayNode extends ControllerState {
     } else if (event.type === 'move') {
       if (this.dragstate === 'notDragging') return this;
       if (this.dragstate === 'notMoved' && Math.abs(this.down.x - event.x) < DRAG_TOLERANCE && Math.abs(this.down.y - event.y) < DRAG_TOLERANCE) return this;
+      if (this.dragstate === 'notMoved') this.controller.startDrag(this.draggingNode.parentWays);
       this.dragstate = 'dragging';
       this.draggingNode.setLatLon(event.lat, event.lon, this.addAction);
     }
@@ -801,6 +824,11 @@ export class DragWayNode extends ControllerState {
     this.selection = [this.draggingNode];
   }
 
+  /** Draw the dragged ways with the others again. */
+  override exitState(_newState: ControllerState): void {
+    this.controller.endDrag();
+  }
+
   /** Insert a node at the mouse into the way and into the other ways there (Potlatch 3 DragWayNode.addNode). */
   private addNode(): number {
     const c = this.controller;
@@ -820,18 +848,12 @@ export class DragSelection extends ControllerState {
   private down: { x: number; y: number };
   private enterTime = Date.now();
   private dragstate: 'notMoved' | 'dragging' = 'notMoved';
-  private offset = { x: 0, y: 0 };
 
   /** Drag `sel`, starting at the mouse event. */
   constructor(sel: Entity[], event: MapMouseEvent) {
     super();
     this.selection = sel.slice();
     this.down = { x: event.x, y: event.y };
-  }
-
-  /** The offset the selection is drawn at while dragging, or null before the drag starts. */
-  get dragOffset(): { x: number; y: number } | null {
-    return this.dragstate === 'dragging' ? this.offset : null;
   }
 
   /** Follow the mouse, ignoring short and quick moves; on mouse up, move the selection. */
@@ -858,8 +880,9 @@ export class DragSelection extends ControllerState {
       return c.findStateForSelection(this.selection);
     } else if (event.type === 'move') {
       if (this.dragstate === 'notMoved' && ((Math.abs(this.down.x - event.x) < DRAG_TOLERANCE && Math.abs(this.down.y - event.y) < DRAG_TOLERANCE) || Date.now() - this.enterTime < 300)) return this;
+      if (this.dragstate === 'notMoved') c.startDrag(this.selection);
       this.dragstate = 'dragging';
-      this.offset = { x: event.x - this.down.x, y: event.y - this.down.y };
+      c.renderer.dragOffset = { x: event.x - this.down.x, y: event.y - this.down.y };
       c.map.redrawDrag();
     }
     return this;
@@ -873,6 +896,11 @@ export class DragSelection extends ControllerState {
       return this.controller.findStateForSelection(this.selection);
     }
     return this;
+  }
+
+  /** Draw the selection in its place again. */
+  override exitState(_newState: ControllerState): void {
+    this.controller.endDrag();
   }
 }
 
