@@ -103,13 +103,11 @@ export class EditController {
     this.setState(this.state.processMouseEvent(e, entity));
   }
 
-  /** Pass a key press to the current state; returns whether a state used it. */
+  /** Pass a key press to the current state; returns whether the state used it. */
   keyEvent(e: KeyboardEvent): boolean {
-    const before = this.state;
-    const handled = { used: false };
-    const next = before.processKeyboardEvent(e, handled);
-    this.setState(next);
-    return handled.used || next !== before;
+    const next = this.state.processKeyboardEvent(e);
+    if (next) this.setState(next);
+    return next !== null;
   }
 
   /** Show the current state's selection on the map, and report it. */
@@ -169,12 +167,12 @@ export class EditController {
 
   /**
    * Insert a node into `way` at lat/lon, or move the way's node next to it when the point is close to it
-   * (Potlatch 3 Way.insertNodeOrMoveExisting).
+   * (Potlatch 3 Way.insertNodeOrMoveExisting). A point before the first node moves that node, where Potlatch 3 fails.
    */
   insertNodeOrMoveExisting(way: Way, lat: number, lon: number, performAction: Perform): void {
     const q = { x: lon, y: latp(lat) };
     let dist = Infinity;
-    let index = 0;
+    let index = 1;
     let u = 0;
     for (let i = 1; i < way.nodes.length; i++) {
       const a = { x: way.nodes[i - 1].lon, y: way.nodes[i - 1].latp };
@@ -203,11 +201,6 @@ function latp(lat: number): number {
   return 180 / Math.PI * Math.log(Math.tan(Math.PI / 4 + lat * (Math.PI / 180) / 2));
 }
 
-/** Records whether a key press was used, when the state stays the same. */
-export interface KeyUse {
-  used: boolean;
-}
-
 /**
  * A state of the controller, such as "way selected" or "drawing a way". It handles mouse and key events and returns
  * the next state (Potlatch 3 ControllerState).
@@ -221,9 +214,9 @@ export abstract class ControllerState {
     return this;
   }
 
-  /** Act on a key press and return the next state. */
-  processKeyboardEvent(_event: KeyboardEvent, _use: KeyUse): ControllerState {
-    return this;
+  /** Act on a key press and return the next state, or null for a key that this state does not use. */
+  processKeyboardEvent(_event: KeyboardEvent): ControllerState | null {
+    return null;
   }
 
   /** Called when the state becomes current. */
@@ -231,11 +224,6 @@ export abstract class ControllerState {
 
   /** Called when another state replaces this one. */
   exitState(_newState: ControllerState): void {}
-
-  /** Whether this state has a selection. */
-  isSelectionState(): boolean {
-    return true;
-  }
 
   /** The first selected entity. */
   get firstSelected(): Entity | null {
@@ -266,13 +254,11 @@ export abstract class ControllerState {
   }
 
   /** Keys that work in most states (Potlatch 3 ControllerState.sharedKeyboardEvents). */
-  protected sharedKeyboardEvents(event: KeyboardEvent, use: KeyUse): ControllerState | null {
-    if (event.keyCode === 90 && !ctrl(event) && !event.altKey) {
-      use.used = true;
-      if (event.shiftKey) this.controller.undo.redo();
-      else this.controller.undo.undo();
-    }
-    return null;
+  protected sharedKeyboardEvents(event: KeyboardEvent): ControllerState | null {
+    if (event.keyCode !== 90 || ctrl(event) || event.altKey) return null;
+    if (event.shiftKey) this.controller.undo.redo();
+    else this.controller.undo.undo();
+    return this;
   }
 
   /** Mouse behaviour common to most states (Potlatch 3 ControllerState.sharedMouseEvents). */
@@ -292,11 +278,6 @@ export abstract class ControllerState {
 
 /** Nothing selected: a click on empty map starts a way (Potlatch 3 NoSelection). */
 export class NoSelection extends ControllerState {
-  /** No selection. */
-  override isSelectionState(): boolean {
-    return false;
-  }
-
   /** Start a new way with a click on empty map. */
   override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
     const cs = this.sharedMouseEvents(event, entity);
@@ -313,8 +294,8 @@ export class NoSelection extends ControllerState {
   }
 
   /** Shared keys only. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
-    return this.sharedKeyboardEvents(event, use) ?? this;
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    return this.sharedKeyboardEvents(event);
   }
 }
 
@@ -355,7 +336,7 @@ export class SelectedWay extends ControllerState {
   }
 
   /** "/" cycles ways, Shift+Delete deletes, N goes to the other end, V reverses, "," and "." select a node. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     switch (event.code) {
       case 'Slash': return this.cycleWays();
       case 'Comma':
@@ -364,10 +345,10 @@ export class SelectedWay extends ControllerState {
       case 'Delete': if (event.shiftKey) return this.deleteWay(); break;
     }
     switch (event.keyCode) {
-      case 78: use.used = true; this.otherEnd(); return this;
-      case 86: use.used = true; this.initWay.reverseNodes(this.addAction); return this;
+      case 78: this.otherEnd(); return this;
+      case 86: this.initWay.reverseNodes(this.addAction); return this;
     }
-    return this.sharedKeyboardEvents(event, use) ?? this;
+    return this.sharedKeyboardEvents(event);
   }
 
   /** Select the next way at the clicked point. */
@@ -479,7 +460,7 @@ export class SelectedWayNode extends SelectedNode {
   }
 
   /** "-" removes, X splits, N, O, W, "/", J, Shift+J, Delete, "," and "." as in Potlatch 3. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     switch (event.code) {
       case 'Minus':
       case 'NumpadSubtract': return this.removeNode();
@@ -490,13 +471,13 @@ export class SelectedWayNode extends SelectedNode {
       case 'Period': return this.stepNode(event.shiftKey ? +10 : +1);
     }
     switch (event.keyCode) {
-      case 88: use.used = true; return this.splitWay();
+      case 88: return this.splitWay();
       case 78: return this.otherEnd();
       case 79: return this.replaceNode();
       case 87: return new SelectedWay(this.parentWay);
-      case 74: use.used = true; return event.shiftKey ? this.unjoin() : this.join();
+      case 74: return event.shiftKey ? this.unjoin() : this.join();
     }
-    return this.sharedKeyboardEvents(event, use) ?? this;
+    return this.sharedKeyboardEvents(event);
   }
 
   /** Select the next way through the node. */
@@ -607,7 +588,7 @@ export class SelectedPOINode extends SelectedNode {
   }
 
   /** Delete deletes, J joins. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     switch (event.code) {
       case 'Backspace':
       case 'Delete':
@@ -615,10 +596,9 @@ export class SelectedPOINode extends SelectedNode {
         return new NoSelection();
     }
     if (event.keyCode === 74) {
-      use.used = true;
       return this.join();
     }
-    return this.sharedKeyboardEvents(event, use) ?? this;
+    return this.sharedKeyboardEvents(event);
   }
 
   /** Select the node. */
@@ -644,8 +624,8 @@ export class SelectedRelation extends ControllerState {
   }
 
   /** Shared keys. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
-    return this.sharedKeyboardEvents(event, use) ?? this;
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    return this.sharedKeyboardEvents(event);
   }
 
   /** Select the relation. */
@@ -687,12 +667,11 @@ export class SelectedMultiple extends ControllerState {
   }
 
   /** J merges the selected ways. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     if (event.keyCode === 74) {
-      use.used = true;
       return this.mergeWays();
     }
-    return this.sharedKeyboardEvents(event, use) ?? this;
+    return this.sharedKeyboardEvents(event);
   }
 
   /** Merge the selected ways that share end nodes, one merge per undo step as in Potlatch 3. */
@@ -792,11 +771,6 @@ export class DragWayNode extends ControllerState {
     return this.parentWay;
   }
 
-  /** Whether the node is being dragged. */
-  get dragging(): boolean {
-    return this.dragstate === 'dragging';
-  }
-
   /** Drag on mouse moves; on mouse up, select the node, or start a way from it with Shift. */
   override processMouseEvent(event: MapMouseEvent, _entity: Entity | null): ControllerState {
     if (event.type === 'up') {
@@ -816,13 +790,12 @@ export class DragWayNode extends ControllerState {
   }
 
   /** Esc puts the node back. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     if (event.code === 'Escape') {
-      use.used = true;
       this.draggingNode.setLatLon(this.originalLat, this.originalLon, this.addAction);
       return new SelectedWayNode(this.parentWay, this.draggingIndex);
     }
-    return this;
+    return null;
   }
 
   /** Insert the new node if needed, and select the node being dragged. */
@@ -899,13 +872,12 @@ export class DragSelection extends ControllerState {
   }
 
   /** Esc stops the drag without moving anything. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     if (event.code === 'Escape') {
-      use.used = true;
       this.dragstate = 'notMoved';
       return this.controller.findStateForSelection(this.selection);
     }
-    return this;
+    return null;
   }
 
   /** Draw the selection in its place again. */
@@ -1001,7 +973,7 @@ export class DrawWay extends SelectedWay {
   }
 
   /** Enter and Esc stop, Delete and "-" take back the last node, O replaces it, F follows a way. */
-  override processKeyboardEvent(event: KeyboardEvent, use: KeyUse): ControllerState {
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     switch (event.code) {
       case 'Enter':
       case 'NumpadEnter':
@@ -1013,13 +985,14 @@ export class DrawWay extends SelectedWay {
     }
     switch (event.keyCode) {
       case 79: return this.replaceNode();
-      case 70: use.used = true; this.followWay(); return this;
+      case 70: this.followWay(); return this;
     }
-    return this.sharedKeyboardEvents(event, use) ?? this;
+    return this.sharedKeyboardEvents(event);
   }
 
-  /** Replace the end node with a new one at the mouse, and drag it. */
+  /** Replace the end node with a new one at the mouse, and drag it; not while the way has one node, which Potlatch 3 then deletes. */
   replaceNode(): ControllerState {
+    if (this.initWay.nodes.length === 1) return this;
     const c = this.controller;
     const { lat, lon } = c.mouseLatLon();
     const action = new ReplaceNodeWithNewAction(this.endNode, p => c.createNode({}, lat, lon, p));

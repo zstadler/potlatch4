@@ -240,8 +240,9 @@ async function loadBox(box: Box): Promise<void> {
 }
 
 /**
- * Show the selected entity's tags, under a link to the entity on openstreetmap.org once it is there. As in Potlatch 3, an outer way of
- * a multipolygon shows the multipolygon's tags when it has none of its own, and a drop-down switches between them.
+ * Show the selected entity's tags, under a link to the entity on openstreetmap.org once it is there. As in Potlatch 3,
+ * an outer way of a multipolygon shows the multipolygon's tags when it has none of its own, and a drop-down switches
+ * between them.
  */
 function showInfo(entity: Entity | null, shown?: Entity): void {
   if (!entity) { infoEl.style.display = 'none'; return; }

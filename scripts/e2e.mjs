@@ -324,6 +324,9 @@ try {
   await click(a);
   let e = await edit();
   check('a click on empty map starts a way', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0].length === 1, JSON.stringify(e));
+  await key('o');
+  e = await edit();
+  check('O right after starting a way changes nothing, where Potlatch 3 deletes the way', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0].length === 1, JSON.stringify(e));
   await click(b);
   await click(c);
   await key('Enter');
@@ -521,6 +524,30 @@ try {
   check('Shift+click on the selected way adds a node to it and selects the node', e.state === 'SelectedWayNode' && (await wayNodes(way)).length === nodes0.length + 1 && e.nodes === 1, JSON.stringify(e));
   await key('z');
 
+  /** Send the controller a Shift+click at map pixels over nothing, as a click on empty map. */
+  const shiftClickEmpty = q => p.evaluate(([x, y]) => {
+    const { controller, view } = window.p4;
+    for (const type of ['down', 'up']) {
+      const ll = view.map.unproject([x, y]);
+      controller.mouseEvent({ type, x, y, lat: ll.lat, lon: ll.lng, shiftKey: true, ctrlKey: false, altKey: false }, null);
+    }
+    return controller.state.constructor.name;
+  }, [q.x, q.y]);
+  await p.evaluate(n => window.p4.controller.select([window.p4.graph.nodes.get(n)]), nodes0[1]);
+  const [m2, m3] = [await at(nodes0[2]), await at(nodes0[3])];
+  const len = Math.hypot(m3.x - m2.x, m3.y - m2.y);
+  let st = await shiftClickEmpty({ x: (m2.x + m3.x) / 2 + 30 * (m2.y - m3.y) / len, y: (m2.y + m3.y) / 2 + 30 * (m3.x - m2.x) / len });
+  const bent = await wayNodes(way);
+  check('Shift+click on empty map with a node selected adds a node there to the middle of the nearest segment', st === 'SelectedWay' && bent.length === nodes0.length + 1 && bent[3] < 0, JSON.stringify({ st, bent }));
+  await key('z');
+  await p.evaluate(n => window.p4.controller.select([window.p4.graph.nodes.get(n)]), nodes0[1]);
+  const [m0, m1] = [await at(nodes0[0]), await at(nodes0[1])];
+  const first = await pos(nodes0[0]);
+  st = await shiftClickEmpty({ x: m0.x + (m0.x - m1.x) * 0.5, y: m0.y + (m0.y - m1.y) * 0.5 });
+  const movedFirst = await pos(nodes0[0]);
+  check('Shift+click beyond the first node moves that node there, where Potlatch 3 fails', st === 'SelectedWay' && JSON.stringify(movedFirst) !== JSON.stringify(first) && (await wayNodes(way)).length === nodes0.length, JSON.stringify({ st, first, movedFirst }));
+  await key('z');
+
   await selectWay(way);
   const before2 = await Promise.all(nodes0.map(pos));
   const grab = await onWay(way);
@@ -613,6 +640,8 @@ try {
   await key('Slash');
   e = await edit();
   check('"/" selects the next way through the node', e.state === 'SelectedWay' && e.selected[0] === `way/${cross.wb}`, JSON.stringify(e));
+  const prevented = await p.evaluate(c => window.p4.controller.select([window.p4.graph.ways.get(c.wa)]) ?? !document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', code: 'Slash', keyCode: 191, bubbles: true, cancelable: true })), cross);
+  check('a key the editor uses, such as "/" with a way selected, does not reach the browser, where Firefox would open Quick Find', prevented);
   await selectWay(cross.wa);
   await click(await at(cross.node));
   await key('j', true);
