@@ -3,9 +3,30 @@ body { display: flex; flex-direction: column; }
 #toolbar { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 4px 8px; background: #eee; border-bottom: 1px solid #ccc; }
 #toolbar .title { font-weight: bold; }
 #toolbar select { max-width: 60vw; }
+#main { flex: 1; display: flex; min-height: 0; }
+#sidebar { width: 25%; min-width: 120px; display: flex; flex-direction: column; background: #f4f4f4; font-family: 'DejaVu', sans-serif; font-size: 12px; overflow: hidden; }
+#divider { width: 5px; cursor: col-resize; background: #ccc; touch-action: none; }
 #map { position: relative; flex: 1; }
 #map canvas.p4-overlay { position: absolute; top: 0; left: 0; pointer-events: none; }
-#info { position: absolute; right: 8px; bottom: 24px; max-width: 320px; max-height: 50%; overflow: auto; background: rgba(255, 255, 255, 0.9); border: 1px solid #aaa; padding: 6px; display: none; white-space: pre-wrap; font-family: 'DejaVu', sans-serif; font-size: 12px; }
+.tv-content { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 4px; }
+.tv-advanced { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.tv-grid { flex: 1; overflow: auto; background: #fff; border: 1px solid #bbb; }
+.tv-tags { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.tv-tags th { text-align: left; font-weight: normal; background: #ddd; padding: 2px 4px; }
+.tv-tags th:last-child, .tv-tags td:last-child { width: 20px; }
+.tv-tags td { padding: 0; border-bottom: 1px solid #e4e4e4; }
+.tv-tags tr.selected { background: #cde; }
+.tv-tags input { width: 100%; box-sizing: border-box; border: 0; background: transparent; font: inherit; padding: 2px 4px; }
+.tv-tags input:focus { background: #fff; outline: 1px solid #88a; }
+.tv-tags input.different { color: #888; }
+.tv-delete { border: 0; background: none; color: #c00; cursor: pointer; padding: 0 4px; font: inherit; }
+.tv-links { text-align: right; padding: 2px 0; }
+.tv-links a, .tv-bar a { margin-left: 8px; color: #00c; }
+.tv-links a.disabled { color: #999; cursor: default; text-decoration: none; }
+.tv-bar { padding: 4px 4px 0; }
+.tv-bar a.current { color: #000; font-weight: bold; text-decoration: none; }
+.tv-id { padding: 2px 4px 4px; }
+.tv-help { color: #666; margin: 4px; }
 #options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }
 #options-panel label { display: flex; flex-direction: column; margin-bottom: 6px; }
 #options-panel p { margin: 0; }

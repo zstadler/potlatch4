@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Compare screenshots of fixed views, some with a selection or a way being drawn, with approved images in
- * test/baselines, in headless Chrome with recorded OSM API data. A view fails when more than MAX_DIFF of its pixels differ; its screenshot and a
+ * Compare screenshots of fixed views, some with a selection or a way being drawn, and of the tag panel, with approved
+ * images in test/baselines, in headless Chrome with recorded OSM API data. A view fails when more than MAX_DIFF of its pixels differ; its screenshot and a
  * diff image are written to screenshots/visual/. Pass --update to approve the current output as the baselines.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -20,8 +20,11 @@ const VIEWS = {
   'deadsea-relation': '?bg=none&relation=9351124',
   'jerusalem-z18-node': '?bg=none&way=1078556618',
   'jerusalem-z18-multiple': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
-  'jerusalem-z18-drawing': '?bg=none&zoom=18&lat=31.7770&lon=35.2165'
+  'jerusalem-z18-drawing': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
+  'tag-panel': '?bg=none&way=1078556618'
 };
+/** Views whose screenshot is of the tag panel rather than the map. */
+const PANELS = new Set(['tag-panel']);
 /** Edits made before a view's screenshot, run in the page. */
 const SETUP = {
   'jerusalem-z18-node': () => {
@@ -73,7 +76,7 @@ try {
     await page.evaluate(() => document.fonts.ready);
     await new Promise(r => setTimeout(r, 300));
     // The map and overlay canvases are read directly, since a screenshot can catch the page before it is composited.
-    const shot = PNG.sync.read(Buffer.from(await page.evaluate(() => {
+    const shot = PANELS.has(name) ? PNG.sync.read(Buffer.from(await page.screenshot({ clip: await (await page.$('#sidebar')).boundingBox() }))) : PNG.sync.read(Buffer.from(await page.evaluate(() => {
       const { view } = window.p4;
       const out = document.createElement('canvas');
       out.width = view.canvas.width;

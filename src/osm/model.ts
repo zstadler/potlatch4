@@ -1,7 +1,7 @@
 import {
   AddMemberToRelationAction, AddNodeToWayAction, CreateEntityAction, DeleteNodeAction, DeleteRelationAction, DeleteWayAction,
   MoveNodeAction, RemoveEntityFromRelationAction, RemoveMemberByIndexAction, RemoveNodeByIndexAction, RemoveNodeFromWayAction,
-  ReplaceNodeAction, ReverseNodesAction, SetTagAction, type Perform
+  RenameTagAction, ReplaceNodeAction, ReverseNodesAction, SetTagAction, type Perform
 } from './actions';
 
 export type Tags = Record<string, string>;
@@ -51,6 +51,11 @@ export abstract class Entity {
   /** Set a tag; a null value deletes it. */
   setTag(key: string, value: string | null, performAction: Perform): void {
     performAction(new SetTagAction(this, key, value));
+  }
+
+  /** Rename a tag's key; an empty new key deletes the tag (Potlatch 3 Entity.renameTag). */
+  renameTag(oldKey: string, newKey: string, performAction: Perform): void {
+    performAction(new RenameTagAction(this, oldKey, newKey));
   }
 
   /** Remove the entity from its ways and relations, deleting those left empty (Potlatch 3 Entity.removeFromParents). */
