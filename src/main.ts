@@ -7,6 +7,7 @@ import { UndoStack } from './osm/actions';
 import { Box, FetchSet } from './osm/fetchset';
 import { Entity, Graph, Node, Relation, Way } from './osm/model';
 import { Renderer } from './render/renderer';
+import { TagViewer } from './ui/tagviewer';
 
 /** Stylesheets from Potlatch 3's stylesheets.xml that style the main data layer. */
 const STYLESHEETS = [
@@ -46,7 +47,7 @@ const targets: { type: 'node' | 'way' | 'relation'; id: number }[] = (hashParams
 });
 for (const type of ['node', 'way', 'relation'] as const) if (params.has(type)) targets.push({ type, id: Number(params.get(type)) });
 const statusEl = document.getElementById('status')!;
-const infoEl = document.getElementById('info')!;
+const sidebar = document.getElementById('sidebar')!;
 const bgSelect = document.getElementById('background') as HTMLSelectElement;
 const styleSelect = document.getElementById('stylesheet') as HTMLSelectElement;
 const dimBox = document.getElementById('dim') as HTMLInputElement;
@@ -239,34 +240,6 @@ async function loadBox(box: Box): Promise<void> {
   dataStatus();
 }
 
-/**
- * Show the selected entity's tags, under a link to the entity on openstreetmap.org once it is there. As in Potlatch 3,
- * an outer way of a multipolygon shows the multipolygon's tags when it has none of its own, and a drop-down switches
- * between them.
- */
-function showInfo(entity: Entity | null, shown?: Entity): void {
-  if (!entity) { infoEl.style.display = 'none'; return; }
-  const choices: Entity[] = entity instanceof Way ? [entity, ...entity.findParentRelationsOfType('multipolygon', 'outer')] : [entity];
-  const current = shown ?? (choices.length > 1 && !entity.hasInterestingTags() ? choices[1] : entity);
-  const link = document.createElement(current.id > 0 ? 'a' : 'span');
-  if (link instanceof HTMLAnchorElement) {
-    link.href = `https://www.openstreetmap.org/${current.type}/${current.id}`;
-    link.target = '_blank';
-    link.rel = 'noopener';
-  }
-  link.textContent = `${current.type} ${current.id}`;
-  const heading: (HTMLElement | string)[] = [link];
-  if (choices.length > 1) {
-    const picker = document.createElement('select');
-    choices.forEach((c, i) => picker.add(new Option(c === entity ? 'Way' : 'Multipolygon', String(i), false, c === current)));
-    picker.onchange = () => showInfo(entity, choices[Number(picker.value)]);
-    heading.unshift(picker, ' ');
-  }
-  const lines = Object.entries(current.tags).map(([k, v]) => `\n${k}=${v}`);
-  infoEl.replaceChildren(...heading, ...lines);
-  infoEl.style.display = 'block';
-}
-
 /** Offer the backgrounds available at the view centre, keeping the current one. */
 function listBackgrounds(): void {
   const c = view.map.getCenter();
@@ -336,11 +309,21 @@ const controller = new EditController(graph, undo, renderer, {
   redraw: () => view.redraw(),
   redrawDrag: () => view.redrawDrag()
 });
+const tagViewer = new TagViewer(sidebar, undo, graph);
+tagViewer.onSelect = sel => controller.select(sel);
+tagViewer.loadRelation = id => loadEntity('relation', id);
 controller.onSelectionChange = sel => {
-  showInfo(sel.length === 1 ? sel[0] : null);
+  tagViewer.setEntity(sel);
   updateHash();
 };
 controller.onAlert = status;
+controller.sourceTag = () => (background.id === 'none' ? null : Object.keys(INDEX_IDS).find(k => INDEX_IDS[k] === background.id) ?? background.id);
+document.getElementById('divider')!.onpointerdown = e => {
+  const divider = e.currentTarget as HTMLElement;
+  divider.setPointerCapture(e.pointerId);
+  divider.onpointermove = m => { sidebar.style.width = `${Math.max(120, Math.min(m.clientX, window.innerWidth - 200))}px`; };
+  divider.onpointerup = () => { divider.onpointermove = null; };
+};
 view.onMouse = (e, entity) => controller.mouseEvent(e, entity);
 view.drawDrag = ctx => controller.state.drawDrag(ctx);
 undo.onChange = () => {
@@ -350,13 +333,23 @@ undo.onChange = () => {
   queueMicrotask(() => {
     if (controller.state.selection.some(e => e.deleted)) controller.setState(new NoSelection());
   });
+  setTimeout(() => tagViewer.refresh());
 };
 document.addEventListener('keydown', e => {
+  if (document.querySelector('dialog[open]')) return;
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
   if (controller.keyEvent(e)) {
     e.preventDefault();
-  } else if (e.keyCode === 68 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+  } else if (e.ctrlKey || e.altKey || e.metaKey) {
+    return;
+  } else if (e.keyCode === 68) {
     view.toggleDataDimming();
+  } else if (e.keyCode === 84) {
+    tagViewer.togglePanel();
+  } else if (e.code === 'Equal' || e.code === 'NumpadAdd') {
+    e.preventDefault();
+    tagViewer.selectAdvancedPanel();
+    tagViewer.addNewTag();
   }
 });
 
@@ -404,7 +397,7 @@ const ready = (async () => {
 
 /** Test hook: resolves when the stylesheet and data are loaded and the map is idle. */
 (window as unknown as { p4: unknown }).p4 = {
-  view, graph, renderer, undo, controller,
+  view, graph, renderer, undo, controller, tagViewer,
   ready: () => ready.then(() => new Promise<void>(resolve => {
     const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && view.drawn ? resolve() : setTimeout(check, 100));
     check();

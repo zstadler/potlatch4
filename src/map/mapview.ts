@@ -93,6 +93,10 @@ export class MapView {
         else this.map.zoomOut();
       }
     });
+    new ResizeObserver(() => {
+      this.map.resize();
+      this.redraw();
+    }).observe(container);
     const canvasContainer = this.map.getCanvasContainer();
     canvasContainer.addEventListener('mousedown', e => {
       if (e.button !== 0) return;

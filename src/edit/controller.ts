@@ -2,7 +2,7 @@ import {
   BeginWayAction, CompositeUndoableAction, CreateEntityAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
   ReplaceNodeWithNewAction, SplitWayAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../osm/actions';
-import { Entity, Graph, Node, Relation, Way } from '../osm/model';
+import { Entity, Graph, Node, Relation, Way, type Tags } from '../osm/model';
 import type { Renderer } from '../render/renderer';
 
 /** A mouse event on the map, in map pixels and degrees (Potlatch 3 MouseEvent with localX/localY). */
@@ -67,6 +67,12 @@ export class EditController {
   onSelectionChange: (selection: Entity[]) => void = () => {};
   /** Called with a short message for the user, as Potlatch 3's alerts. */
   onAlert: (message: string) => void = () => {};
+  /** The source tag of the current background, for B, or null for none. */
+  sourceTag: () => string | null = () => null;
+  /** Tags copied from the last tagged node and way left, for R (Potlatch 3 EditController.clipboards). */
+  clipboards: { node?: Tags; way?: Tags } = {};
+  /** Relation memberships copied from the last node and way left, for Shift+R (Potlatch 3 relationClipboards). */
+  relationClipboards: { node?: { relation: Relation; role: string }[]; way?: { relation: Relation; role: string }[] } = {};
   /** The last mouse position, for keys that act at the mouse (Potlatch 3 layer.mouseX/mouseY). */
   mouse = { x: 0, y: 0 };
 
@@ -263,11 +269,21 @@ export abstract class ControllerState {
   }
 
   /**
-   * Keys that work in most states (Potlatch 3 ControllerState.sharedKeyboardEvents). A redo that brings back a way
-   * just begun continues drawing it, as before its undo.
+   * Keys that work in most states (Potlatch 3 ControllerState.sharedKeyboardEvents): 0 removes the tags, B sets the
+   * source tag, Z and Shift+Z undo and redo. A redo that brings back a way just begun continues drawing it, as
+   * before its undo.
    */
   protected sharedKeyboardEvents(event: KeyboardEvent): ControllerState | null {
-    if (event.keyCode !== 90 || ctrl(event) || event.altKey) return null;
+    if (ctrl(event) || event.altKey) return null;
+    if (event.keyCode === 48) {
+      this.removeTags();
+      return this;
+    }
+    if (event.keyCode === 66) {
+      this.setSourceTag();
+      return this;
+    }
+    if (event.keyCode !== 90) return null;
     const undo = this.controller.undo;
     if (!event.shiftKey) {
       undo.undo();
@@ -276,7 +292,57 @@ export abstract class ControllerState {
     undo.redo();
     const last = undo.lastAction;
     const way = last instanceof BeginWayAction ? last.way : last instanceof CreateEntityAction && last.entity instanceof Way ? last.entity : null;
-    return way && !way.deleted && way.nodes.length === 1 ? new DrawWay(way, true, false) : this;
+    if (!way || way.deleted || way.nodes.length !== 1 || (this instanceof DrawWay && this.selectedWay === way)) return this;
+    return new DrawWay(way, true, false);
+  }
+
+  /** Remove all tags from the selection as one action (Potlatch 3 ControllerState.removeTags). */
+  protected removeTags(): void {
+    if (this.selection.length === 0) return;
+    const undo = new CompositeUndoableAction('Remove tags');
+    for (const e of this.selection) for (const k of Object.keys(e.tags)) e.setTag(k, null, undo.push);
+    this.controller.undo.addAction(undo);
+  }
+
+  /** Tag the one selected object with the current background as its source (Potlatch 3 ControllerState.setSourceTag). */
+  protected setSourceTag(): void {
+    const tag = this.controller.sourceTag();
+    if (this.selection.length !== 1 || !tag) return;
+    this.selection[0].setTag('source', tag, this.addAction);
+  }
+
+  /** Add the copied tags of `entity`'s type to it as one action (Potlatch 3 ControllerState.repeatTags). */
+  protected repeatTags(entity: Entity): void {
+    const tags = this.controller.clipboards[entity.type as 'node' | 'way'];
+    if (!tags) return;
+    const undo = new CompositeUndoableAction('Repeat tags');
+    for (const [k, v] of Object.entries(tags)) entity.setTag(k, v, undo.push);
+    this.controller.undo.addAction(undo);
+  }
+
+  /**
+   * Add `entity` to the copied relations it is not in, with their roles, once per relation, where Potlatch 3 adds it
+   * twice to a relation the copied object was in twice (Potlatch 3 ControllerState.repeatRelations).
+   */
+  protected repeatRelations(entity: Entity): void {
+    const list = this.controller.relationClipboards[entity.type as 'node' | 'way'];
+    if (!list) return;
+    const undo = new CompositeUndoableAction('Repeat relations');
+    const added = new Set<Relation>();
+    for (const { relation, role } of list) {
+      if (relation.deleted || added.has(relation) || relation.findEntityMemberIndex(entity) !== -1) continue;
+      relation.appendMember({ type: entity.type, ref: entity.id, role }, undo.push);
+      added.add(relation);
+    }
+    this.controller.undo.addAction(undo);
+    if (added.size > 0) this.controller.onAlert(`${added.size} relation(s) added to ${entity.type}.`);
+  }
+
+  /** Copy a tagged object's tags, and the relations of one in any, for R and Shift+R (Potlatch 3 exitState). */
+  protected copyTagsAndRelations(entity: Entity): void {
+    const type = entity.type as 'node' | 'way';
+    if (Object.keys(entity.tags).length > 0) this.controller.clipboards[type] = { ...entity.tags };
+    if (entity.parentRelations.length > 0) this.controller.relationClipboards[type] = entity.memberships.map(m => ({ relation: m.relation, role: m.role }));
   }
 
   /** Mouse behaviour common to most states (Potlatch 3 ControllerState.sharedMouseEvents). */
@@ -364,6 +430,7 @@ export class SelectedWay extends ControllerState {
     }
     switch (event.keyCode) {
       case 78: this.otherEnd(); return this;
+      case 82: if (event.shiftKey) this.repeatRelations(this.initWay); else this.repeatTags(this.initWay); return this;
       case 86: this.initWay.reverseNodes(this.addAction); return this;
     }
     return this.sharedKeyboardEvents(event);
@@ -394,6 +461,11 @@ export class SelectedWay extends ControllerState {
   /** Select the way. */
   override enterState(): void {
     this.selection = [this.initWay];
+  }
+
+  /** Copy the way's tags and relations for R and Shift+R. */
+  override exitState(_newState: ControllerState): void {
+    if (!this.initWay.deleted) this.copyTagsAndRelations(this.initWay);
   }
 }
 
@@ -493,6 +565,7 @@ export class SelectedWayNode extends SelectedNode {
       case 88: return this.splitWay();
       case 78: return this.otherEnd();
       case 79: return this.replaceNode();
+      case 82: if (event.shiftKey) this.repeatRelations(this.selectedNode); else this.repeatTags(this.selectedNode); return this;
       case 87: return new SelectedWay(this.parentWay);
       case 74: return event.shiftKey ? this.unjoin() : this.join();
     }
@@ -513,6 +586,11 @@ export class SelectedWayNode extends SelectedNode {
   override enterState(): void {
     this.selection = [this.parentWay.nodes[this.initIndex]];
     this.selectedIndex = this.initIndex;
+  }
+
+  /** Copy the node's tags and relations for R and Shift+R. */
+  override exitState(_newState: ControllerState): void {
+    if (!this.selectedNode.deleted) this.copyTagsAndRelations(this.selectedNode);
   }
 
   /** Replace the node with a new one at the mouse, and drag it (Potlatch 3 SelectedWayNode.replaceNode). */
@@ -617,12 +695,22 @@ export class SelectedPOINode extends SelectedNode {
     if (event.keyCode === 74) {
       return this.join();
     }
+    if (event.keyCode === 82) {
+      if (event.shiftKey) this.repeatRelations(this.initNode);
+      else this.repeatTags(this.initNode);
+      return this;
+    }
     return this.sharedKeyboardEvents(event);
   }
 
   /** Select the node. */
   override enterState(): void {
     this.selection = [this.initNode];
+  }
+
+  /** Copy the node's tags and relations for R and Shift+R. */
+  override exitState(_newState: ControllerState): void {
+    if (!this.initNode.deleted) this.copyTagsAndRelations(this.initNode);
   }
 }
 
@@ -1020,6 +1108,7 @@ export class DrawWay extends SelectedWay {
     switch (event.keyCode) {
       case 79: return this.replaceNode();
       case 70: this.followWay(); return this;
+      case 82: if (event.shiftKey) this.repeatRelations(this.initWay); else this.repeatTags(this.initWay); return this;
     }
     return this.sharedKeyboardEvents(event);
   }
@@ -1124,15 +1213,15 @@ export class DrawWay extends SelectedWay {
 
   /**
    * Leaving with one node: undo the way's creation if that was the last action, or else delete the way and keep its
-   * node, which Potlatch 3 deletes when it is untagged and in nothing else.
+   * node, which Potlatch 3 deletes when it is untagged and in nothing else. Then copy the way's tags and relations.
    */
-  override exitState(_newState: ControllerState): void {
+  override exitState(newState: ControllerState): void {
     const way = this.initWay;
-    if (way.deleted || way.nodes.length !== 1) return;
-    const undo = this.controller.undo;
-    if (undo.undoIfAction(BeginWayAction, a => a.way === way)) return;
-    if (undo.undoIfAction(CreateEntityAction, a => a.entity === way)) return;
-    way.removeCreated(this.addAction);
+    if (!way.deleted && way.nodes.length === 1) {
+      const undo = this.controller.undo;
+      if (!undo.undoIfAction(BeginWayAction, a => a.way === way) && !undo.undoIfAction(CreateEntityAction, a => a.entity === way)) way.removeCreated(this.addAction);
+    }
+    super.exitState(newState);
   }
 
   /** The line from the end node to the mouse (Potlatch 3 Elastic). */

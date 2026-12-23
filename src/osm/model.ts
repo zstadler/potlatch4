@@ -1,7 +1,7 @@
 import {
-  AddMemberToRelationAction, AddNodeToWayAction, CreateEntityAction, DeleteNodeAction, DeleteRelationAction, DeleteWayAction,
+  AddMemberToRelationAction, AddNodeToWayAction, CompositeUndoableAction, CreateEntityAction, DeleteNodeAction, DeleteRelationAction, DeleteWayAction,
   MoveNodeAction, RemoveEntityFromRelationAction, RemoveMemberByIndexAction, RemoveNodeByIndexAction, RemoveNodeFromWayAction,
-  ReplaceNodeAction, ReverseNodesAction, SetTagAction, type Perform
+  RenameTagAction, ReplaceNodeAction, ReverseNodesAction, SetTagAction, type Perform
 } from './actions';
 
 export type Tags = Record<string, string>;
@@ -51,6 +51,11 @@ export abstract class Entity {
   /** Set a tag; a null value deletes it. */
   setTag(key: string, value: string | null, performAction: Perform): void {
     performAction(new SetTagAction(this, key, value));
+  }
+
+  /** Rename a tag's key; an empty new key deletes the tag (Potlatch 3 Entity.renameTag). */
+  renameTag(oldKey: string, newKey: string, performAction: Perform): void {
+    performAction(new RenameTagAction(this, oldKey, newKey));
   }
 
   /** Remove the entity from its ways and relations, deleting those left empty (Potlatch 3 Entity.removeFromParents). */
@@ -332,6 +337,65 @@ export class Relation extends Entity {
   /** Index of the first membership of `entity`, or -1. */
   findEntityMemberIndex(entity: Entity): number {
     return this.members.findIndex(m => m.type === entity.type && m.ref === entity.id);
+  }
+
+  /** Indexes of every membership of `entity`. */
+  findEntityMemberIndexes(entity: Entity): number[] {
+    return this.members.flatMap((m, i) => (m.type === entity.type && m.ref === entity.id ? [i] : []));
+  }
+
+  /** The loaded member objects, each once. */
+  get memberEntities(): Entity[] {
+    const list = new Set<Entity>();
+    for (const m of this.members) {
+      const e = this.graph.entity(m.type, m.ref);
+      if (e) list.add(e);
+    }
+    return [...list];
+  }
+
+  /** Replace the member at an index (Potlatch 3 Relation.setMember). */
+  setMember(index: number, member: Member, performAction: Perform): void {
+    const composite = new CompositeUndoableAction(`Set Member at index ${index}`);
+    composite.push(new RemoveMemberByIndexAction(this, this.members, index));
+    composite.push(new AddMemberToRelationAction(this, index, member, this.members));
+    performAction(composite);
+  }
+
+  /**
+   * A description from the type, network, ref and name tags; a route without a ref or name is described by the names
+   * of its first and last members (Potlatch 3 Relation.getDescription).
+   */
+  getDescription(): string {
+    const tags = this.tags;
+    let desc = '';
+    let named = false;
+    if (tags.type) {
+      desc = tags.type;
+      if (tags[desc]) desc += ` ${tags[desc]}`;
+    }
+    if (tags.network) desc += ` ${tags.network}`;
+    if (tags.ref) { desc += ` ${tags.ref}`; named = true; }
+    if (tags.name) { desc += ` ${tags.name}`; named = true; }
+    if (!named && tags.type === 'route' && this.members.length > 0) {
+      const first = this.significantName(this.members[0]);
+      const last = this.significantName(this.members[this.members.length - 1]);
+      if (first + last !== '') desc += ` ${first}-${last}`;
+    }
+    return desc;
+  }
+
+  /** The type tag, or "relation" (Potlatch 3 Relation.getRelationType). */
+  getRelationType(): string {
+    return this.tags.type || 'relation';
+  }
+
+  /** The name or ref of a member node, or of a member way's first or last node (Potlatch 3 Relation.getSignificantName). */
+  private significantName(member: Member | Node): string {
+    const e = member instanceof Node ? member : this.graph.entity(member.type, member.ref);
+    if (e instanceof Way) return e.nodes.length > 0 ? this.significantName(e.nodes[0]) || this.significantName(e.nodes[e.nodes.length - 1]) : '';
+    if (!(e instanceof Node)) return '';
+    return e.tags.name || Object.entries(e.tags).find(([k]) => k.endsWith('ref'))?.[1] || '';
   }
 
   /** Insert a member at an index. */

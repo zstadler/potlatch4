@@ -55,10 +55,10 @@ try {
     check('click selects the way', selected === target.id, `selected ${selected}`);
     const hash = await page.evaluate(() => location.hash);
     check('the address follows the selection as id=', hash.startsWith(`#background=none&id=w${target.id}&map=`), hash);
-    const info = await page.$eval('#info', el => getComputedStyle(el).display !== 'none' && el.textContent.includes('highway=residential'));
-    check('tag panel shows the way', info);
-    const link = await page.$eval('#info a', el => `${el.textContent} ${el.href}`);
-    check('tag panel heads with a link to the way on openstreetmap.org, without its version', link === `way ${target.id} https://www.openstreetmap.org/way/${target.id}`, link);
+    const info = await page.evaluate(() => [...document.querySelectorAll('#sidebar .tv-advanced:first-child tbody tr')].map(tr => [...tr.querySelectorAll('input')].map(i => i.value).join('=')));
+    check('the tag panel in the sidebar shows the way\'s tags', info.includes('highway=residential'), JSON.stringify(info));
+    const link = await page.$eval('#sidebar .tv-id', el => `${el.textContent.trim()} ${el.querySelector('a').href}`);
+    check('below it, as in Potlatch 3, the way\'s id links to it on openstreetmap.org, without its version', link === `Way: ${target.id} way ${target.id} https://www.openstreetmap.org/way/${target.id}`, link);
     await page.screenshot({ path: 'screenshots/e2e-selected.png' });
   }
 
@@ -188,11 +188,17 @@ try {
   if (edge) await p.mouse.click(mapBox2.x + edge.x, mapBox2.y + edge.y);
   await new Promise(r => setTimeout(r, 300));
   s = await state(p);
-  const panel = await p.evaluate(() => ({ picker: document.querySelector('#info select')?.selectedOptions[0]?.text, link: document.querySelector('#info a')?.textContent, water: document.getElementById('info').textContent.includes('natural=water') }));
-  check('clicking an untagged outer way selects the way, and the tag panel shows its multipolygon, as in Potlatch 3', !!edge && s.selected === `way/${edge.way}` && panel.picker === 'Multipolygon' && panel.link === 'relation 9351124' && panel.water, `${edge ? `way ${edge.way}` : 'no untagged outer way on screen'} -> ${s.selected} ${JSON.stringify(panel)}`);
-  await p.select('#info select', '0');
-  const wayPanel = await p.evaluate(() => ({ link: document.querySelector('#info a')?.textContent, water: document.getElementById('info').textContent.includes('natural=water') }));
-  check('the tag panel drop-down switches to the way', !!edge && wayPanel.link === `way ${edge.way}` && !wayPanel.water, JSON.stringify(wayPanel));
+  /** The sidebar's related-objects menu, the shown object's id line and whether its tags include natural=water. */
+  const sidePanel = () => p.evaluate(() => ({
+    picker: document.querySelector('#sidebar .tv-related')?.selectedOptions[0]?.text,
+    id: document.querySelector('#sidebar .tv-id')?.textContent.trim(),
+    water: [...document.querySelectorAll('#sidebar .tv-advanced:first-child tbody input')].some(i => i.value === 'water')
+  }));
+  const panel = await sidePanel();
+  check('clicking an untagged outer way selects the way, and the tag panel shows its multipolygon, as in Potlatch 3', !!edge && s.selected === `way/${edge.way}` && panel.picker === 'relation 9351124' && panel.id.startsWith('Relation: 9351124') && panel.water, `${edge ? `way ${edge.way}` : 'no untagged outer way on screen'} -> ${s.selected} ${JSON.stringify(panel)}`);
+  if (edge) await p.select('#sidebar .tv-related', await p.$eval('#sidebar .tv-related', (el, w) => [...el.options].find(o => o.text === `way ${w}`).value, edge.way));
+  const wayPanel = await sidePanel();
+  check('the related-objects menu switches to the way', !!edge && wayPanel.id.startsWith(`Way: ${edge.way}`) && !wayPanel.water, JSON.stringify(wayPanel));
   const inside = await p.evaluate(() => window.p4.renderer.hitTest(window.p4.view.view().width / 2, window.p4.view.view().height / 2));
   await p.mouse.click(mapBox2.x + mapBox2.width / 2, mapBox2.y + mapBox2.height / 2);
   await new Promise(r => setTimeout(r, 300));
@@ -352,8 +358,8 @@ try {
   for (let i = 0; i < 3; i++) await key('z');
   e = await edit();
   check('undoing the drawing leaves no new way or node', e.ways.length === 0 && e.nodes === 0, JSON.stringify(e));
-  const info = await p.evaluate(() => document.getElementById('info').style.display);
-  check('the tag panel closes when nothing is selected', info === 'none', info);
+  const info = await p.evaluate(() => document.getElementById('sidebar').childElementCount);
+  check('the tag panel is empty when nothing is selected', info === 0, String(info));
 
   const poiAt = await freeNear({ x: 700, y: 500 });
   await click(poiAt);
@@ -541,11 +547,15 @@ try {
     return controller.state.constructor.name;
   }, [q.x, q.y]);
   await p.evaluate(n => window.p4.controller.select([window.p4.graph.nodes.get(n)]), nodes0[1]);
-  const [m2, m3] = [await at(nodes0[2]), await at(nodes0[3])];
-  const len = Math.hypot(m3.x - m2.x, m3.y - m2.y);
-  let st = await shiftClickEmpty({ x: (m2.x + m3.x) / 2 + 30 * (m2.y - m3.y) / len, y: (m2.y + m3.y) / 2 + 30 * (m3.x - m2.x) / len });
+  const points = await Promise.all(nodes0.map(at));
+  const lengths = points.slice(1).map((q, i) => Math.hypot(q.x - points[i].x, q.y - points[i].y));
+  const longest = lengths.indexOf(Math.max(...lengths));
+  const [m2, m3] = [points[longest], points[longest + 1]];
+  const len = lengths[longest];
+  const off = Math.min(30, len / 4);
+  let st = await shiftClickEmpty({ x: (m2.x + m3.x) / 2 + off * (m2.y - m3.y) / len, y: (m2.y + m3.y) / 2 + off * (m3.x - m2.x) / len });
   const bent = await wayNodes(way);
-  check('Shift+click on empty map with a node selected adds a node there to the middle of the nearest segment', st === 'SelectedWay' && bent.length === nodes0.length + 1 && bent[3] < 0, JSON.stringify({ st, bent }));
+  check('Shift+click on empty map with a node selected adds a node there to the middle of the nearest segment', st === 'SelectedWay' && bent.length === nodes0.length + 1 && bent[longest + 1] < 0, JSON.stringify({ st, bent, longest }));
   await key('z');
   await p.evaluate(n => window.p4.controller.select([window.p4.graph.nodes.get(n)]), nodes0[1]);
   const [m0, m1] = [await at(nodes0[0]), await at(nodes0[1])];
@@ -640,6 +650,7 @@ try {
     };
     for (let n = 1; n <= 3; n++) add('', n, n);
     const top = state();
+    const startDepth = stacks.undoActions.length;
     const failed = [];
     let tested = 0;
     let position = 0;
@@ -666,7 +677,7 @@ try {
       if (depths()[0] === d) break;
       position++;
     }
-    while (stacks.redoActions.length > 0) await press(true);
+    while (stacks.undoActions.length < startDepth) await press(true);
     return { tested, positions: position + 1, failed, backAtTop: state() === top };
   });
 
@@ -698,10 +709,15 @@ try {
   await key('Delete', true);
   let pairs = await balancedUndoRedo();
   check('after drawing, splitting, dragging, joining, adding a POI, reversing and deleting, every order of up to three Z and as many Shift+Z changes nothing', pairs.failed.length === 0 && pairs.backAtTop && pairs.tested > 100, JSON.stringify({ ...pairs, drawn }));
-  await click(await freeNear({ x: 900, y: 600 }));
-  await click(await freeNear({ x: 960, y: 600 }));
+  await click(await freeNear({ x: box.width - 200, y: box.height - 150 }));
+  await click(await freeNear({ x: box.width - 140, y: box.height - 150 }));
   pairs = await balancedUndoRedo();
   check('so does it in the middle of drawing a way', pairs.failed.length === 0 && pairs.backAtTop && pairs.tested > 100, JSON.stringify(pairs));
+  await p.evaluate(() => window.p4.controller.select([]));
+  await click(await freeNear({ x: box.width - 260, y: box.height - 220 }));
+  pairs = await balancedUndoRedo();
+  const drawing = await edit();
+  check('and right after starting a way, which stays in drawing', pairs.failed.length === 0 && pairs.backAtTop && drawing.state === 'DrawWay', JSON.stringify({ ...pairs, state: drawing.state }));
   await p.close();
 
   await openAt(31.7770, 35.2165);
@@ -827,6 +843,292 @@ try {
   await key('PageUp');
   await new Promise(r => setTimeout(r, 600));
   check('Page Up zooms in', (await p.evaluate(() => window.p4.view.zoom)) > z0e);
+  await p.close();
+
+  ({ p } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165'));
+  /** Wait for the tag panel to redraw after an edit. */
+  const tick = () => p.evaluate(() => new Promise(r => setTimeout(() => requestAnimationFrame(() => r()), 30)));
+  /** Select objects through the controller, as a click would. */
+  const selectIds = async (...refs) => {
+    await p.evaluate(rs => window.p4.controller.select(rs.map(([t, i]) => window.p4.graph.entity(t, i))), refs);
+    await tick();
+  };
+  /** The tag grid's rows as key=value. */
+  const rows = () => p.evaluate(() => [...document.querySelectorAll('#sidebar .tv-advanced:first-child tbody tr')].map(tr => [...tr.querySelectorAll('input')].map(i => i.value).join('=')));
+  /** An object's tags. */
+  const tagsOf = (t, i) => p.evaluate(([t, i]) => ({ ...window.p4.graph.entity(t, i).tags }), [t, i]);
+  /** The key or value field of a row. */
+  const field = async (k, f) => (await p.evaluateHandle(([k, f]) => [...document.querySelectorAll(`#sidebar input.tv-${f}`)].find(i => i.dataset.key === k), [k, f])).asElement();
+  /** Replace a field's text by typing, then press `end`. */
+  const typeInto = async (k, f, text, end) => {
+    const el = await field(k, f);
+    await el.click();
+    await el.evaluate(i => i.select());
+    await p.keyboard.type(text);
+    if (end) await p.keyboard.press(end);
+    await tick();
+  };
+  /** The focused field as field:key. */
+  const focused = () => p.evaluate(() => {
+    const a = document.activeElement;
+    return a instanceof HTMLInputElement ? `${a.dataset.field}:${a.dataset.key}` : a?.tagName;
+  });
+  /** Press a key on the map rather than in a field. */
+  const mapKey = async (k, shift = false) => {
+    await p.evaluate(() => document.activeElement?.blur?.());
+    if (shift) await p.keyboard.down('Shift');
+    await p.keyboard.press(k);
+    if (shift) await p.keyboard.up('Shift');
+    await tick();
+  };
+  const residential = 4719645;
+  await selectIds(['way', residential]);
+  let r = await rows();
+  check('the tag grid lists the way\'s tags sorted by key, as in Potlatch 3', r[0].startsWith('alt_name:en=') && r.includes('highway=residential') && r.map(x => x.split('=')[0]).join() === r.map(x => x.split('=')[0]).sort().join(), JSON.stringify(r));
+  await typeInto('surface', 'value', 'gravel', 'Enter');
+  check('editing a value sets the tag', (await tagsOf('way', residential)).surface === 'gravel' && (await rows()).includes('surface=gravel'));
+  await mapKey('z');
+  check('Z undoes it, and the grid follows', (await tagsOf('way', residential)).surface === 'asphalt' && (await rows()).includes('surface=asphalt'));
+  await typeInto('oneway', 'key', 'oneway:bicycle', 'Tab');
+  let t = await tagsOf('way', residential);
+  check('editing a key renames the tag, and Tab moves on to its value', t['oneway:bicycle'] === 'yes' && t.oneway === undefined && (await focused()) === 'value:oneway:bicycle', `${JSON.stringify(t)} ${await focused()}`);
+  await mapKey('z');
+  await mapKey('=');
+  check('= adds a row and edits its key, as in Potlatch 3', (await focused()) === 'key:(new tag)' && (await rows()).at(-1) === '(new tag)=(new value)', await focused());
+  await p.keyboard.type('note');
+  await p.keyboard.press('Tab');
+  await p.keyboard.type('x');
+  await p.keyboard.press('Enter');
+  await tick();
+  check('typing its key and value adds the tag', (await tagsOf('way', residential)).note === 'x' && (await rows()).includes('note=x'));
+  for (const k of ['+', 'NumpadAdd']) {
+    await mapKey(k);
+    check(`${k} also adds a row`, (await focused()) === 'key:(new tag)', await focused());
+  }
+  await (await p.$('#sidebar .tv-advanced:first-child tbody tr:last-child .tv-delete')).click();
+  await tick();
+  check('the delete button removes a row that is not a tag yet', !(await rows()).some(x => x.startsWith('(new tag)')));
+  await (await p.evaluateHandle(() => [...document.querySelectorAll('#sidebar .tv-advanced:first-child tbody tr')].find(tr => tr.querySelector('input').value === 'note').querySelector('.tv-delete'))).asElement().click();
+  await tick();
+  check('the delete button removes a tag', (await tagsOf('way', residential)).note === undefined);
+  await (await field('name:ru', 'value')).click();
+  await (await p.evaluateHandle(() => [...document.querySelectorAll('#sidebar .tv-links a')].find(a => a.textContent === 'Delete'))).asElement().click();
+  await tick();
+  check('Delete removes the tag of the row clicked last', (await tagsOf('way', residential))['name:ru'] === undefined);
+  await typeInto('surface', 'value', 'dirt', 'Escape');
+  check('Esc in a field puts its text back without a change', (await tagsOf('way', residential)).surface === 'asphalt' && (await rows()).includes('surface=asphalt'));
+  const grid = await (await p.$('#sidebar .tv-grid')).boundingBox();
+  await p.mouse.click(grid.x + grid.width / 2, grid.y + grid.height - 5, { count: 2 });
+  await tick();
+  check('double-clicking below the rows adds a row, as in Potlatch 3', (await focused()) === 'key:(new tag)', await focused());
+
+  await selectIds(['way', residential], ['way', 159155846]);
+  r = await rows();
+  const multiId = await p.$('#sidebar .tv-id');
+  check('two selected ways show their tags together, a differing value as <different>', r.includes('highway=<different>') && !multiId, JSON.stringify(r));
+  await mapKey('=');
+  await p.keyboard.type('ref');
+  await p.keyboard.press('Tab');
+  await p.keyboard.type('5');
+  await p.keyboard.press('Enter');
+  await tick();
+  const refs = [(await tagsOf('way', residential)).ref, (await tagsOf('way', 159155846)).ref];
+  await mapKey('z');
+  const unrefs = [(await tagsOf('way', residential)).ref, (await tagsOf('way', 159155846)).ref];
+  check('a tag added to both is one undo step', refs.join() === '5,5' && unrefs.join() === ',', JSON.stringify({ refs, unrefs }));
+
+  await selectIds(['way', 1078556618]);
+  const related = await p.$eval('#sidebar .tv-related', el => [...el.options].map(o => o.text));
+  check('an inner way\'s menu lists its multipolygon too, as in Potlatch 3', related.join() === 'way 1078556618,relation 19246894', JSON.stringify(related));
+  await p.select('#sidebar .tv-related', '1');
+  await p.evaluate(() => { const { graph, undo } = window.p4; graph.relations.get(19246894).removeMember(graph.ways.get(1078556618), undo.addAction); });
+  await tick();
+  const left = await p.$eval('#sidebar .tv-id', el => el.textContent);
+  await mapKey('z');
+  const back = await p.$eval('#sidebar .tv-related', el => [...el.options].map(o => o.text).join());
+  check('the menu follows the way leaving its multipolygon and coming back', left.startsWith('Way: 1078556618') && back === 'way 1078556618,relation 19246894', JSON.stringify({ left, back }));
+
+  /** Draw a two-node way on empty map and leave it selected. */
+  const drawNew = async near => {
+    await p.evaluate(() => window.p4.controller.select([]));
+    const a = await freeNear(near);
+    await click(a);
+    await click(await freeNear({ x: a.x + 70, y: a.y }));
+    await mapKey('Enter');
+    return (await edit()).wayIds.at(-1);
+  };
+  await selectIds(['way', residential]);
+  const fresh1 = await drawNew({ x: 200, y: 200 });
+  await mapKey('r');
+  const repeated = await tagsOf('way', fresh1);
+  const original = await tagsOf('way', residential);
+  check('R repeats the tags of the way selected last, as in Potlatch 3', JSON.stringify(repeated) === JSON.stringify(original), JSON.stringify(repeated));
+  await mapKey('0');
+  check('0 removes all tags', Object.keys(await tagsOf('way', fresh1)).length === 0);
+  await mapKey('z');
+  check('Z brings them back', Object.keys(await tagsOf('way', fresh1)).length === Object.keys(original).length);
+  await selectIds(['way', 1333350164]);
+  const fresh2 = await drawNew({ x: 200, y: 400 });
+  await mapKey('R', true);
+  const inRoute = await p.evaluate(w => ({ member: window.p4.graph.relations.get(14630162).members.some(m => m.ref === w), status: document.getElementById('status').textContent }), fresh2);
+  check('Shift+R adds the way to the relations of the way selected last, and says so', inRoute.member && inRoute.status.includes('2 relation(s) added to way.'), JSON.stringify(inRoute));
+  await mapKey('b');
+  check('B with no background sets no source', (await tagsOf('way', fresh2)).source === undefined);
+  await p.select('#background', 'bing');
+  await mapKey('b');
+  check('B sets source to the background, Bing as in Potlatch 3', (await tagsOf('way', fresh2)).source === 'Bing', (await tagsOf('way', fresh2)).source);
+  await p.select('#background', 'none');
+  await mapKey('t');
+  const simple = await p.evaluate(() => ({ help: !!document.querySelector('#sidebar .tv-help'), grid: !!document.querySelector('#sidebar .tv-grid'), tab: document.querySelector('#sidebar .tv-bar .current')?.textContent }));
+  await mapKey('t');
+  const advanced = await p.evaluate(() => ({ grid: !!document.querySelector('#sidebar .tv-grid'), tab: document.querySelector('#sidebar .tv-bar .current')?.textContent }));
+  check('T switches to the Simple tab and back to Advanced, as in Potlatch 3', simple.help && !simple.grid && simple.tab === 'Simple' && advanced.grid && advanced.tab === 'Advanced', JSON.stringify({ simple, advanced }));
+  await p.screenshot({ path: 'screenshots/e2e-tags.png' });
+
+  /** The relations grid's rows as description|id|role. */
+  const relRows = (root = '#sidebar') => p.evaluate(r => [...document.querySelectorAll(`${r} .tv-relations tbody tr`)].map(tr => `${tr.cells[0].textContent}|${tr.cells[1].textContent}|${tr.querySelector('input').value}`), root);
+  /** A relations grid row's cell or button, found by the relation id. */
+  const relCell = async (id, sel, root = '#sidebar') => (await p.evaluateHandle(([id, sel, r]) => [...document.querySelectorAll(`${r} .tv-relations tbody tr`)].find(tr => tr.cells[1].textContent.split('/')[0] === String(id)).querySelector(sel), [id, sel, root])).asElement();
+  /** Click a link, menu item or button by its text. */
+  const clickText = async (sel, text) => (await p.evaluateHandle(([sel, text]) => [...document.querySelectorAll(sel)].find(e => e.textContent === text), [sel, text])).asElement().click();
+  /** A relation's members as type/ref/role. */
+  const membersOf = id => p.evaluate(id => window.p4.graph.relations.get(id).members.map(m => `${m.type}/${m.ref}/${m.role}`), id);
+  const tram = 1333350164;
+  await selectIds(['way', tram]);
+  const expected = await p.evaluate(w => {
+    const way = window.p4.graph.ways.get(w);
+    return way.parentRelations.flatMap(r => r.members.flatMap((m, i) => (m.type === 'way' && m.ref === w ? [`${r.getDescription()}|${r.id}/${i}|${m.role}`] : [])));
+  }, tram);
+  let rr = await relRows();
+  const bold = await p.$$eval('#sidebar .tv-relations tbody b', bs => bs.map(b => b.textContent));
+  check('the relations grid lists each membership with its description, id/index and role, as in Potlatch 3', rr.length === 2 && rr.join() === expected.map(e => e.replace(/^route (\w+) /, '$1 ')).join() && expected[0].startsWith('route ') && bold.length === 2, JSON.stringify({ rr, bold }));
+  const [r1, r2] = [14630162, 14631064];
+  const i1 = Number(rr.find(r => r.includes(`|${r1}/`)).split('|')[1].split('/')[1]);
+  await (await relCell(r1, 'input')).click();
+  await (await relCell(r1, 'input')).evaluate(i => i.select());
+  await p.keyboard.type('forward');
+  await p.keyboard.press('Enter');
+  await tick();
+  check('editing a role sets it', (await membersOf(r1))[i1] === `way/${tram}/forward` && (await relRows()).some(r => r.endsWith(`|${r1}/${i1}|forward`)));
+  await mapKey('z');
+  check('Z undoes it', (await membersOf(r1))[i1] === `way/${tram}/`);
+  const members1 = await membersOf(r1);
+  await (await relCell(r1, '.tv-delete')).click();
+  await tick();
+  check('× removes that membership', (await membersOf(r1)).length === members1.length - 1 && (await relRows()).length === 1);
+  await mapKey('z');
+  check('Z brings it back in place', JSON.stringify(await membersOf(r1)) === JSON.stringify(members1));
+  const members2 = await membersOf(r2);
+  await (await relCell(r2, 'td')).click();
+  await clickText('#sidebar .tv-links a', 'Remove from');
+  await tick();
+  check('Remove from removes the clicked row\'s membership', (await membersOf(r2)).length === members2.length - 1 && (await membersOf(r1)).length === members1.length);
+  await mapKey('z');
+  await (await relCell(r1, '.tv-menu-button')).click();
+  const actions = await p.evaluate(() => [...document.querySelectorAll('.tv-menu div')].map(d => `${d.textContent}${d.classList.contains('disabled') ? ' (disabled)' : ''}`));
+  check('a row\'s menu has the Potlatch 3 relation actions', actions.join() === 'Select all members,Deselect all members,Add selection to this relation (disabled),Delete relation', JSON.stringify(actions));
+  await clickText('.tv-menu div', 'Select all members');
+  await tick();
+  const sel = await p.evaluate(id => ({ n: window.p4.controller.state.selection.length, members: window.p4.graph.relations.get(id).memberEntities.length }), r1);
+  check('Select all members selects the relation\'s loaded members', sel.n === sel.members && sel.n > 1 && !(await p.$('.tv-menu')), JSON.stringify(sel));
+  rr = await relRows();
+  check('for several objects, the grid lists each relation once by id', rr.some(r => r.includes(`|${r1}|`)) && rr.every(r => !r.split('|')[1].includes('/')), JSON.stringify(rr));
+  await selectIds(['way', tram], ['way', residential]);
+  await (await relCell(r1, '.tv-menu-button')).click();
+  await clickText('.tv-menu div', 'Add selection to this relation');
+  await tick();
+  check('Add selection to this relation adds the objects not in it', (await membersOf(r1)).at(-1) === `way/${residential}/`);
+  await (await relCell(r1, 'input')).click();
+  await p.keyboard.type('x');
+  await p.keyboard.press('Enter');
+  await tick();
+  const roles = (await membersOf(r1)).filter(m => m.startsWith(`way/${tram}/`) || m.startsWith(`way/${residential}/`));
+  check('a role typed for several objects is set for all', roles.length === 2 && roles.every(m => m.endsWith('/x')), JSON.stringify(roles));
+  await mapKey('z');
+  await mapKey('z');
+  check('each is one undo step', (await membersOf(r1)).join() === members1.join());
+  await (await relCell(r1, '.tv-menu-button')).click();
+  await clickText('.tv-menu div', 'Deselect all members');
+  await tick();
+  check('Deselect all members leaves the objects not in it selected', await p.evaluate(w => { const s = window.p4.controller.state.selection; return s.length === 1 && s[0].id === w; }, residential));
+  await clickText('#sidebar .tv-links a', 'Add to');
+  const listed = await p.evaluate(() => [...document.querySelectorAll('dialog .tv-list option')].map(o => o.text));
+  const descs = listed.map(t => t.slice(t.indexOf(': ') + 2));
+  check('Add to lists the relations as "id: description" by description, as in Potlatch 3', listed.length > 2 && descs.join('\n') === [...descs].sort().join('\n') && !!(await p.$('dialog .tv-buttons button:last-child[disabled]')), JSON.stringify(listed.slice(0, 3)));
+  await p.select('dialog .tv-list', String(r2));
+  await clickText('dialog button', 'Select');
+  await tick();
+  check('picking one and Select adds the object to it', (await membersOf(r2)).at(-1) === `way/${residential}/` && !(await p.$('dialog')));
+  await clickText('#sidebar .tv-links a', 'Add to');
+  await clickText('dialog button', 'New Relation...');
+  await tick();
+  const freshRel = await p.evaluate(() => Math.min(...window.p4.graph.relations.keys()));
+  check('New Relation... makes a relation of the object and opens its editor', (await membersOf(freshRel)).join() === `way/${residential}/` && (await p.$eval('dialog .tv-id', el => el.textContent)).startsWith(`Relation: ${freshRel}`));
+  await mapKey('z');
+  check('map keys do nothing while a dialog is open, as in Potlatch 3', await p.evaluate(id => !window.p4.graph.relations.get(id).deleted, freshRel));
+  await clickText('dialog .tv-links a', 'Add');
+  await p.keyboard.press('Escape');
+  check('Esc in a field leaves the dialog open', !!(await p.$('dialog[open]')));
+  await p.click('dialog input.tv-key');
+  await p.$eval('dialog input.tv-key', i => i.select());
+  await p.keyboard.type('type');
+  await p.keyboard.press('Tab');
+  await p.keyboard.type('route');
+  await p.keyboard.press('Enter');
+  await tick();
+  check('tags typed in the editor go to the relation, and the sidebar follows', (await tagsOf('relation', freshRel)).type === 'route' && (await relRows()).some(r => r.startsWith(`route|${freshRel}`)), JSON.stringify(await relRows()));
+  await clickText('dialog .tv-bar a', 'Members');
+  const memberRows = await p.evaluate(() => [...document.querySelectorAll('dialog .tv-members tbody tr')].map(tr => tr.textContent));
+  check('the editor\'s Members tab lists the members', memberRows.join() === `way${residential}`, JSON.stringify(memberRows));
+  await p.click('dialog .tv-close');
+  await mapKey('z');
+  await mapKey('z');
+  check('Z undoes the relation\'s creation', await p.evaluate(id => window.p4.graph.relations.get(id).deleted, freshRel));
+  await clickText('#sidebar .tv-links a', 'Add to');
+  await clickText('dialog button', 'Load Relation...');
+  await p.keyboard.type(`x${r1}`);
+  await p.keyboard.press('Enter');
+  await tick();
+  check('Load Relation... adds the object to the relation with that id', (await membersOf(r1)).at(-1) === `way/${residential}/`);
+  await mapKey('z');
+  await selectIds(['way', tram]);
+  await (await relCell(r1, 'td')).click({ count: 2 });
+  await tick();
+  check('double-clicking a relation opens its editor', (await p.$eval('dialog .tv-id', el => el.textContent)).startsWith(`Relation: ${r1}`));
+  await clickText('dialog .tv-links a', 'Add to');
+  const own = await p.evaluate(id => [...document.querySelectorAll('dialog .tv-list option')].map(o => o.value).filter(v => v === String(id)).length, r1);
+  check('a relation\'s own Add to list leaves the relation out', own === 0 && (await p.$$('dialog[open]')).length === 2);
+  await p.evaluate(() => [...document.querySelectorAll('dialog[open]')].at(-1).close());
+  await clickText('dialog .tv-bar a', 'Members');
+  const order = await membersOf(r1);
+  await p.evaluate(() => {
+    const rows = document.querySelectorAll('dialog .tv-members tbody tr');
+    const dt = new DataTransfer();
+    rows[0].dispatchEvent(new DragEvent('dragstart', { dataTransfer: dt, bubbles: true }));
+    rows[2].dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    rows[2].dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  await tick();
+  const rearranged = await membersOf(r1);
+  check('dragging a member moves it, as one undo step', rearranged.join() === [order[1], order[2], order[0], ...order.slice(3)].join(), JSON.stringify(rearranged.slice(0, 3)));
+  await p.click('dialog .tv-close');
+  await mapKey('z');
+  check('Z puts the members back in order', (await membersOf(r1)).join() === order.join());
+  p.once('dialog', d => d.accept());
+  await (await relCell(r1, '.tv-menu-button')).click();
+  await clickText('.tv-menu div', 'Delete relation');
+  await tick();
+  check('Delete relation deletes it after a confirmation', await p.evaluate(id => window.p4.graph.relations.get(id).deleted, r1) && (await relRows()).length === 1);
+  await mapKey('z');
+  check('Z brings it back', (await relRows()).length === 2);
+  await (await relCell(r1, 'input')).click();
+  await p.keyboard.type('a');
+  await p.keyboard.press('Enter');
+  await tick();
+  await (await relCell(r2, '.tv-delete')).click();
+  await tick();
+  pairs = await balancedUndoRedo();
+  check('after this tag session too, every order of up to three Z and as many Shift+Z changes nothing', pairs.failed.length === 0 && pairs.backAtTop && pairs.tested > 100, JSON.stringify(pairs));
   await p.close();
 } finally {
   await browser.close();

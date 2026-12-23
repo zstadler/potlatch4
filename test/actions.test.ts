@@ -4,6 +4,7 @@ import {
   AddNodeToWayAction, BeginWayAction, CompositeUndoableAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
   ReplaceNodeWithNewAction, SplitWayAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../src/osm/actions';
+import { DIFFERENT, EntityCollection } from '../src/osm/collection';
 import { Graph, type Node, type Way } from '../src/osm/model';
 
 /** Read a recorded OSM API response from test/fixtures. */
@@ -428,6 +429,96 @@ describe('Drawing and undo (Potlatch 3 DrawWay and AddNodeToWayAction)', () => {
   });
 });
 
+describe('Step 3 tag actions', () => {
+  it('renames a tag key, keeping its value', () => {
+    const { g } = roundTrip((g, undo) => g.ways.get(10)!.renameTag('highway', 'railway', undo.addAction));
+    expect(g.ways.get(10)!.tags).toEqual({ railway: 'path' });
+  });
+
+  it('brings back a tag that a rename replaced, unlike Potlatch 3', () => {
+    const { g } = roundTrip((g, undo) => {
+      g.ways.get(10)!.setTag('name', 'A', undo.addAction);
+      g.ways.get(10)!.renameTag('highway', 'name', undo.addAction);
+    });
+    expect(g.ways.get(10)!.tags).toEqual({ name: 'path' });
+  });
+
+  it('deletes a tag renamed to an empty key, and changes nothing for a missing key', () => {
+    const { g } = roundTrip((g, undo) => g.ways.get(10)!.renameTag('highway', '', undo.addAction));
+    expect(g.ways.get(10)!.tags).toEqual({});
+    const undo = new UndoStack();
+    g.ways.get(11)!.renameTag('highway', 'railway', undo.addAction);
+    expect(undo.canUndo()).toBe(false);
+  });
+
+  it('shows the tags of several objects, a differing or missing value as <different>', () => {
+    const g = small();
+    g.ways.get(11)!.tags.highway = 'track';
+    g.ways.get(11)!.tags.name = 'B';
+    g.ways.get(10)!.tags.name = 'B';
+    expect(new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]).tags).toEqual({ highway: DIFFERENT, name: 'B' });
+    g.ways.get(11)!.tags.highway = 'path';
+    delete g.ways.get(11)!.tags.name;
+    expect(new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]).tags).toEqual({ highway: 'path', name: DIFFERENT });
+  });
+
+  it('sets and renames a tag on several objects as one undo step, and ignores <different>', () => {
+    const { g, undo } = roundTrip((g, undo) => {
+      const c = new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]);
+      c.setTag('name', 'A', undo.addAction);
+      c.renameTag('highway', 'railway', undo.addAction);
+      c.setTag('name', DIFFERENT, undo.addAction);
+    });
+    expect([g.ways.get(10)!.tags, g.ways.get(11)!.tags]).toEqual([{ name: 'A', railway: 'path' }, { name: 'A' }]);
+    expect((undo as unknown as { undoActions: unknown[] }).undoActions.length).toBe(2);
+  });
+});
+
+describe('Step 3 relation actions', () => {
+  it('describes a relation as Potlatch 3 does, a route without ref or name by its end members', () => {
+    const g = small();
+    const r = g.relations.get(20)!;
+    g.nodes.get(1)!.tags.name = 'Start';
+    g.nodes.get(5)!.tags.local_ref = '7';
+    expect(r.getDescription()).toBe('route Start-7');
+    Object.assign(r.tags, { route: 'bicycle', network: 'ncn', ref: '54' });
+    expect(r.getDescription()).toBe('route bicycle ncn 54');
+    expect(r.getRelationType()).toBe('route');
+  });
+
+  it('replaces a member with a new role', () => {
+    const { g } = roundTrip((g, undo) => g.relations.get(20)!.setMember(1, { type: 'node', ref: 5, role: 'platform' }, undo.addAction));
+    expect(g.relations.get(20)!.members.map(m => m.role)).toEqual(['', 'platform']);
+  });
+
+  it('lists the relations of several objects once, with <different> roles and whether all are in each', () => {
+    const g = small();
+    g.ways.get(10)!.tags = {};
+    const c = new EntityCollection([g.ways.get(10)!, g.nodes.get(5)!]);
+    expect(c.relationMemberships).toEqual([{ relation: g.relations.get(20), role: DIFFERENT, universal: true }]);
+    const d = new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]);
+    expect(d.relationMemberships).toEqual([{ relation: g.relations.get(20), role: '', universal: false }]);
+  });
+
+  it('sets a role, adds and removes several objects as one undo step each', () => {
+    const { g, undo } = roundTrip((g, undo) => {
+      const r = g.relations.get(20)!;
+      const c = new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]);
+      c.addToRelation(r, undo.addAction);
+      c.setRole(r, 'main', undo.addAction);
+      c.setRole(r, DIFFERENT, undo.addAction);
+      new EntityCollection([g.ways.get(10)!, g.nodes.get(5)!]).removeFromRelation(r, undo.addAction);
+    });
+    expect(g.relations.get(20)!.members).toEqual([{ type: 'way', ref: 11, role: 'main' }]);
+    expect((undo as unknown as { undoActions: unknown[] }).undoActions.length).toBe(3);
+  });
+
+  it('deletes a relation when the objects removed from it are all its members', () => {
+    const { g } = roundTrip((g, undo) => new EntityCollection([g.ways.get(10)!, g.nodes.get(5)!, g.ways.get(11)!]).removeFromRelation(g.relations.get(20)!, undo.addAction));
+    expect(g.relations.get(20)!.deleted).toBe(true);
+  });
+});
+
 describe('Undo and redo in any balanced order change nothing', () => {
   /** Every order of `n` undos and `n` redos, for n = 1 to 3. */
   const sequences = (() => {
@@ -574,6 +665,42 @@ describe('Undo and redo in any balanced order change nothing', () => {
       g.ways.get(11)!.reverseNodes(undo.addAction);
       undo.addAction(new MoveWayAction(g.ways.get(11)!, 0.001, 0, new Set()));
       undo.addAction(new CreatePOIAction(p => g.createNode({}, 0.002, 0.002, p)));
+    });
+  });
+
+  it('for tag edits on one object and on several', () => {
+    check((g, undo) => {
+      const w = g.ways.get(10)!;
+      w.setTag('name', 'A', undo.addAction);
+      w.renameTag('highway', 'name', undo.addAction);
+      const c = new EntityCollection([w, g.ways.get(11)!]);
+      c.setTag('ref', '1', undo.addAction);
+      c.renameTag('ref', 'name', undo.addAction);
+      w.renameTag('name', '', undo.addAction);
+    });
+  });
+
+  it('for relation membership edits on one object and on several', () => {
+    check((g, undo) => {
+      const r = g.relations.get(20)!;
+      r.setMember(0, { type: 'way', ref: 10, role: 'main' }, undo.addAction);
+      const c = new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]);
+      c.addToRelation(r, undo.addAction);
+      c.setRole(r, 'alt', undo.addAction);
+      c.removeFromRelation(r, undo.addAction);
+      new EntityCollection([g.nodes.get(5)!]).removeFromRelation(r, undo.addAction);
+    });
+  });
+
+  it('for edits merged into a change of nothing', () => {
+    check((g, undo) => {
+      const w = g.ways.get(10)!;
+      w.setTag('note', 'x', undo.addAction);
+      w.setTag('note', null, undo.addAction);
+      const n = g.nodes.get(2)!;
+      const { lat, lon } = n;
+      n.setLatLon(lat + 0.001, lon, undo.addAction);
+      n.setLatLon(lat, lon, undo.addAction);
     });
   });
 

@@ -188,12 +188,12 @@ export class UndoStack {
   redo(): void {
     const action = this.redoActions.pop();
     if (!action) return;
-    action.doAction();
+    redoAction(action);
     this.undoActions.push(action);
     const next = this.redoActions[this.redoActions.length - 1];
     if (next && createsDeletedWay(action)) {
       this.redoActions.pop();
-      next.doAction();
+      redoAction(next);
       this.undoActions.push(next);
     }
     this.onChange();
@@ -211,6 +211,14 @@ export class UndoStack {
     this.redoActions.length = redoDepth;
     return true;
   }
+}
+
+/**
+ * Do `action` again. One merged into a change of nothing, such as a tag set and deleted again, changes nothing on redo
+ * either, but still marks its entity modified as before its undo.
+ */
+function redoAction(action: UndoableAction): void {
+  if (action.doAction() === UndoableAction.NO_CHANGE && action instanceof UndoableEntityAction && !action.wasDirty) action.entity.modified = true;
 }
 
 /** Whether `action` creates a way that is now deleted, as `AddNodeToWayAction` leaves it when its second node is undone. */
@@ -353,6 +361,44 @@ export class SetTagAction extends UndoableEntityAction {
       return true;
     }
     return false;
+  }
+}
+
+/**
+ * Rename a tag's key, keeping its value; an empty new key deletes the tag (Potlatch 3 SetTagKeyAction). Undo brings
+ * back the tags as they were, including one the new key replaced, which Potlatch 3 loses.
+ */
+export class RenameTagAction extends UndoableEntityAction {
+  private oldKey: string;
+  private newKey: string;
+  private before: Record<string, string> = {};
+
+  /** Create the action. */
+  constructor(entity: Entity, oldKey: string, newKey: string) {
+    super(entity, `Rename tag ${oldKey}->${newKey}`);
+    this.oldKey = oldKey;
+    this.newKey = newKey;
+  }
+
+  /** Move the value to the new key. */
+  override doAction(): number {
+    const tags = this.entity.tags;
+    const value = tags[this.oldKey];
+    if (this.oldKey === this.newKey || value === undefined) return UndoableAction.NO_CHANGE;
+    this.before = { ...tags };
+    delete tags[this.oldKey];
+    if (this.newKey !== '') tags[this.newKey] = value;
+    this.markDirty();
+    return UndoableAction.SUCCESS;
+  }
+
+  /** Put the tags back as they were, in their order. */
+  override undoAction(): number {
+    const tags = this.entity.tags;
+    for (const k of Object.keys(tags)) delete tags[k];
+    Object.assign(tags, this.before);
+    this.markClean();
+    return UndoableAction.SUCCESS;
   }
 }
 
