@@ -474,6 +474,51 @@ describe('Step 3 tag actions', () => {
   });
 });
 
+describe('Step 3 relation actions', () => {
+  it('describes a relation as Potlatch 3 does, a route without ref or name by its end members', () => {
+    const g = small();
+    const r = g.relations.get(20)!;
+    g.nodes.get(1)!.tags.name = 'Start';
+    g.nodes.get(5)!.tags.local_ref = '7';
+    expect(r.getDescription()).toBe('route Start-7');
+    Object.assign(r.tags, { route: 'bicycle', network: 'ncn', ref: '54' });
+    expect(r.getDescription()).toBe('route bicycle ncn 54');
+    expect(r.getRelationType()).toBe('route');
+  });
+
+  it('replaces a member with a new role', () => {
+    const { g } = roundTrip((g, undo) => g.relations.get(20)!.setMember(1, { type: 'node', ref: 5, role: 'platform' }, undo.addAction));
+    expect(g.relations.get(20)!.members.map(m => m.role)).toEqual(['', 'platform']);
+  });
+
+  it('lists the relations of several objects once, with <different> roles and whether all are in each', () => {
+    const g = small();
+    g.ways.get(10)!.tags = {};
+    const c = new EntityCollection([g.ways.get(10)!, g.nodes.get(5)!]);
+    expect(c.relationMemberships).toEqual([{ relation: g.relations.get(20), role: DIFFERENT, universal: true }]);
+    const d = new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]);
+    expect(d.relationMemberships).toEqual([{ relation: g.relations.get(20), role: '', universal: false }]);
+  });
+
+  it('sets a role, adds and removes several objects as one undo step each', () => {
+    const { g, undo } = roundTrip((g, undo) => {
+      const r = g.relations.get(20)!;
+      const c = new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]);
+      c.addToRelation(r, undo.addAction);
+      c.setRole(r, 'main', undo.addAction);
+      c.setRole(r, DIFFERENT, undo.addAction);
+      new EntityCollection([g.ways.get(10)!, g.nodes.get(5)!]).removeFromRelation(r, undo.addAction);
+    });
+    expect(g.relations.get(20)!.members).toEqual([{ type: 'way', ref: 11, role: 'main' }]);
+    expect((undo as unknown as { undoActions: unknown[] }).undoActions.length).toBe(3);
+  });
+
+  it('deletes a relation when the objects removed from it are all its members', () => {
+    const { g } = roundTrip((g, undo) => new EntityCollection([g.ways.get(10)!, g.nodes.get(5)!, g.ways.get(11)!]).removeFromRelation(g.relations.get(20)!, undo.addAction));
+    expect(g.relations.get(20)!.deleted).toBe(true);
+  });
+});
+
 describe('Undo and redo in any balanced order change nothing', () => {
   /** Every order of `n` undos and `n` redos, for n = 1 to 3. */
   const sequences = (() => {
@@ -632,6 +677,18 @@ describe('Undo and redo in any balanced order change nothing', () => {
       c.setTag('ref', '1', undo.addAction);
       c.renameTag('ref', 'name', undo.addAction);
       w.renameTag('name', '', undo.addAction);
+    });
+  });
+
+  it('for relation membership edits on one object and on several', () => {
+    check((g, undo) => {
+      const r = g.relations.get(20)!;
+      r.setMember(0, { type: 'way', ref: 10, role: 'main' }, undo.addAction);
+      const c = new EntityCollection([g.ways.get(10)!, g.ways.get(11)!]);
+      c.addToRelation(r, undo.addAction);
+      c.setRole(r, 'alt', undo.addAction);
+      c.removeFromRelation(r, undo.addAction);
+      new EntityCollection([g.nodes.get(5)!]).removeFromRelation(r, undo.addAction);
     });
   });
 

@@ -1,6 +1,6 @@
-import type { UndoStack } from '../osm/actions';
+import { CompositeUndoableAction, type Perform, type UndoStack } from '../osm/actions';
 import { DIFFERENT, EntityCollection } from '../osm/collection';
-import { Node as OsmNode, Way, type Entity } from '../osm/model';
+import { Node as OsmNode, Relation, Way, type Entity, type Graph, type Member } from '../osm/model';
 
 /** The text of a new tag row before it is edited (Potlatch 3 TagGrid.addNewTag). */
 const NEW_KEY = '(new tag)';
@@ -8,16 +8,23 @@ const NEW_VALUE = '(new value)';
 /** Potlatch 3 limits keys and values to 255 characters. */
 const MAX_CHARS = 255;
 
-type Tab = 'simple' | 'advanced';
+type Tab = 'simple' | 'advanced' | 'members';
+/** A row of the relations grid: the membership at `index`, or for several objects, -1 (Potlatch 3 getRelationMemberships). */
+type Membership = { relation: Relation; index: number; role: string; universal: boolean };
 
 /**
- * The tag panel: Simple and Advanced tabs for one object, an Advanced tag grid for several nodes and ways, and the
- * object's id with a menu of related objects (Potlatch 3 TagViewer and TagGrid). Preset forms for the Simple tab
- * come in a later version.
+ * The tag panel: Simple, Advanced and, for a relation, Members tabs for one object, the tag and relation grids for
+ * several nodes and ways, and the object's id with a menu of related objects (Potlatch 3 TagViewer and TagGrid).
+ * Preset forms for the Simple tab come in a later version.
  */
 export class TagViewer {
+  /** Select objects on the map. */
+  onSelect: (entities: Entity[]) => void = () => {};
+  /** Load a relation from the server. */
+  loadRelation: (id: number) => Promise<void> = async () => {};
   private root: HTMLElement;
   private undo: UndoStack;
+  private graph: Graph;
   private tab: Tab = 'advanced';
   /** The objects the panel was given. */
   private entities: Entity[] = [];
@@ -31,11 +38,16 @@ export class TagViewer {
   private selectedKey: string | null = null;
   /** The key and field to focus after the next redraw; otherwise the redraw keeps the focused field. */
   private focusAfter: { key: string; field: string } | null = null;
+  /** The relations grid row that Remove from removes, as relation id/index. */
+  private selectedMembership: string | null = null;
+  /** The open relation editor, which follows changes too. */
+  private editor: { dialog: HTMLDialogElement; viewer: TagViewer; relation: Relation } | null = null;
 
-  /** Build the panel in `root`. */
-  constructor(root: HTMLElement, undo: UndoStack) {
+  /** Build the panel in `root`, for objects of `graph`. */
+  constructor(root: HTMLElement, undo: UndoStack, graph: Graph) {
     this.root = root;
     this.undo = undo;
+    this.graph = graph;
   }
 
   /**
@@ -46,6 +58,7 @@ export class TagViewer {
     this.entities = entities;
     this.newRow = null;
     this.selectedKey = null;
+    this.selectedMembership = null;
     if (entities.length === 1) {
       this.related = relatedEntities(entities[0]);
       this.shown = this.related[0];
@@ -68,6 +81,8 @@ export class TagViewer {
       if (!this.related.includes(this.shown!)) this.shown = this.related[0];
     }
     this.render();
+    if (this.editor?.relation.deleted) this.editor.dialog.close();
+    else this.editor?.viewer.refresh();
   }
 
   /** Switch between the Simple and Advanced tabs, to Advanced only when an object is shown (Potlatch 3 togglePanel). */
@@ -105,11 +120,14 @@ export class TagViewer {
     }
     if (!shown) return;
     const multiple = shown instanceof EntityCollection;
+    if (this.tab === 'members' && !(shown instanceof Relation)) this.tab = 'advanced';
     const content = element('div', 'tv-content');
     if (!multiple && this.tab === 'simple') {
       content.append(element('p', 'tv-help', 'Preset forms will be available in a later version. Use the Advanced tab to edit tags.'));
+    } else if (this.tab === 'members' && shown instanceof Relation) {
+      content.append(this.membersGrid(shown));
     } else {
-      content.append(this.tagGrid(shown));
+      content.append(this.tagGrid(shown), this.relationsGrid(shown));
     }
     this.root.append(content);
     if (!multiple) this.root.append(this.tabBar(), this.entityLine(shown));
@@ -176,7 +194,7 @@ export class TagViewer {
     row.addEventListener('focusin', () => {
       if (this.selectedKey === key) return;
       this.selectedKey = key;
-      for (const r of this.root.querySelectorAll('tr.selected')) r.classList.remove('selected');
+      for (const r of row.parentElement!.querySelectorAll('tr.selected')) r.classList.remove('selected');
       row.classList.add('selected');
       this.root.querySelector('.tv-links a')?.classList.remove('disabled');
     });
@@ -203,10 +221,218 @@ export class TagViewer {
     }
   }
 
+  /** The relations the shown objects are in, with their roles, menus and delete buttons, and the Remove from and Add to links. */
+  private relationsGrid(shown: Entity | EntityCollection): HTMLElement {
+    const rows = this.memberships(shown).map(m => this.relationRow(shown, m));
+    const head = element('tr', '', element('th', '', 'Relation'), element('th', '', 'ID'), element('th', '', 'Role'), element('th', ''));
+    const grid = element('div', 'tv-grid tv-relations', element('table', 'tv-tags', element('thead', '', head), element('tbody', '', ...rows)));
+    grid.ondblclick = e => {
+      if (!(e.target as HTMLElement).closest('tbody')) this.addToRelation(shown);
+    };
+    const remove = link('Remove from', () => {
+      const m = this.memberships(shown).find(r => `${r.relation.id}/${r.index}` === this.selectedMembership);
+      if (m) this.removeFromRelation(shown, m);
+    });
+    remove.classList.toggle('disabled', this.selectedMembership === null);
+    return element('div', 'tv-advanced tv-small', grid, element('div', 'tv-links', remove, link('Add to', () => this.addToRelation(shown))));
+  }
+
+  /** The relations grid rows, in the order of the relations and of the memberships in each (Potlatch 3 getRelationMemberships). */
+  private memberships(shown: Entity | EntityCollection): Membership[] {
+    if (shown instanceof EntityCollection) return shown.relationMemberships.map(m => ({ ...m, index: -1 }));
+    return shown.parentRelations.flatMap(relation => relation.findEntityMemberIndexes(shown).map(index => ({ relation, index, role: relation.members[index].role, universal: true })));
+  }
+
+  /** One row of the relations grid. Double-clicking it opens the relation's editor. */
+  private relationRow(shown: Entity | EntityCollection, m: Membership): HTMLElement {
+    const key = `${m.relation.id}/${m.index}`;
+    const role = input(m.role, key, 'role', false);
+    role.onchange = () => {
+      if (shown instanceof EntityCollection) shown.setRole(m.relation, role.value, this.undo.addAction);
+      else m.relation.setMember(m.index, { type: shown.type, ref: shown.id, role: role.value }, this.undo.addAction);
+    };
+    const description = element('td', 'tv-description');
+    description.innerHTML = adaptHTMLDescription(m.relation.getDescription());
+    const menu = element('button', 'tv-menu-button', '▾');
+    menu.title = 'Relation actions';
+    menu.onclick = () => this.relationMenu(menu, shown, m);
+    const del = element('button', 'tv-delete', '×');
+    del.title = 'Remove from this relation';
+    del.onclick = () => this.removeFromRelation(shown, m);
+    const id = element('td', '', m.index === -1 ? String(m.relation.id) : key);
+    const row = element('tr', '', description, id, element('td', '', role), element('td', '', menu, del));
+    row.classList.toggle('selected', key === this.selectedMembership);
+    row.addEventListener('focusin', () => this.selectMembership(row, key));
+    row.addEventListener('click', () => this.selectMembership(row, key));
+    for (const cell of [description, id]) cell.ondblclick = () => this.openRelationEditor(m.relation);
+    return row;
+  }
+
+  /** Make a relations grid row the one Remove from removes. */
+  private selectMembership(row: HTMLElement, key: string): void {
+    if (this.selectedMembership === key) return;
+    this.selectedMembership = key;
+    for (const r of row.parentElement!.querySelectorAll('tr.selected')) r.classList.remove('selected');
+    row.classList.add('selected');
+    [...this.root.querySelectorAll('.tv-links a')].find(a => a.textContent === 'Remove from')?.classList.remove('disabled');
+  }
+
+  /** Remove the row's membership, or for several objects all their memberships (Potlatch 3 TagViewer.removeFromRelation). */
+  private removeFromRelation(shown: Entity | EntityCollection, m: Membership): void {
+    this.selectedMembership = null;
+    if (shown instanceof EntityCollection) shown.removeFromRelation(m.relation, this.undo.addAction);
+    else m.relation.removeMemberByIndex(m.index, this.undo.addAction);
+  }
+
+  /** The relation actions menu of a row (Potlatch 3 TagViewer.createRelationMenu and selectRelationMenu). */
+  private relationMenu(button: HTMLElement, shown: Entity | EntityCollection, m: Membership): void {
+    const rel = m.relation;
+    const entities = shown instanceof EntityCollection ? shown.entities : [shown];
+    const items: [string, boolean, () => void][] = [
+      ['Select all members', true, () => this.onSelect([...new Set([...entities, ...rel.memberEntities])])],
+      ['Deselect all members', true, () => this.onSelect(entities.filter(e => !e.parents.has(rel)))],
+      ['Add selection to this relation', shown instanceof EntityCollection && !m.universal, () => (shown as EntityCollection).addToRelation(rel, this.undo.addAction)],
+      ['Delete relation', true, () => {
+        if (confirm(`This relation has ${rel.members.length} members. Deleting it will affect all of them and erase this ${rel.getRelationType()}. Are you really sure?`)) rel.remove(this.undo.addAction);
+      }]
+    ];
+    const menu = element('div', 'tv-menu');
+    for (const [label, enabled, action] of items) {
+      const item = element('div', enabled ? '' : 'disabled', label);
+      if (enabled) item.onclick = () => { close(); action(); };
+      menu.append(item);
+    }
+    const box = button.getBoundingClientRect();
+    menu.style.left = `${box.left}px`;
+    menu.style.top = `${box.bottom}px`;
+    (button.closest('dialog') ?? document.body).append(menu);
+    const outside = (e: MouseEvent) => {
+      if (!menu.contains(e.target as globalThis.Node)) close();
+    };
+    const close = () => {
+      menu.remove();
+      document.removeEventListener('mousedown', outside, true);
+    };
+    document.addEventListener('mousedown', outside, true);
+  }
+
+  /** The members of a relation, with editable roles, rearranged by dragging (Potlatch 3 TagViewer.setupMembers). */
+  private membersGrid(rel: Relation): HTMLElement {
+    const rows = rel.members.map((m, i) => {
+      const role = input(m.role, String(i), 'role', false);
+      role.onchange = () => rel.setMember(i, { type: m.type, ref: m.ref, role: role.value }, this.undo.addAction);
+      const row = element('tr', '', element('td', '', m.type), element('td', '', String(m.ref)), element('td', '', role));
+      row.draggable = true;
+      row.ondragstart = e => e.dataTransfer!.setData('text/plain', String(i));
+      row.ondragover = e => e.preventDefault();
+      row.ondrop = e => {
+        e.preventDefault();
+        const from = Number(e.dataTransfer!.getData('text/plain'));
+        if (from === i) return;
+        const order = rel.members.slice();
+        order.splice(i, 0, ...order.splice(from, 1));
+        this.rearrangeMembers(rel, order);
+      };
+      return row;
+    });
+    const head = element('tr', '', element('th', '', 'Type'), element('th', '', 'ID'), element('th', '', 'Role'));
+    return element('div', 'tv-advanced', element('div', 'tv-label', 'Relation Members'), element('div', 'tv-grid', element('table', 'tv-tags tv-members', element('thead', '', head), element('tbody', '', ...rows))));
+  }
+
+  /** Put the members in a new order as one action (Potlatch 3 TagViewer.membersChange). */
+  private rearrangeMembers(rel: Relation, order: Member[]): void {
+    const undo = new CompositeUndoableAction(`Rearrange relation members for ${rel.id}`);
+    for (let i = rel.members.length - 1; i >= 0; i--) rel.removeMemberByIndex(i, undo.push);
+    for (const m of order) rel.appendMember(m, undo.push);
+    this.undo.addAction(undo);
+  }
+
+  /** Add the shown objects to a relation (Potlatch 3 RelationSelectPanel.updateEntityAndClose). */
+  private addEntityTo(shown: Entity | EntityCollection, rel: Relation, performAction: Perform): void {
+    if (shown instanceof EntityCollection) shown.addToRelation(rel, performAction);
+    else rel.appendMember({ type: shown.type, ref: shown.id, role: '' }, performAction);
+  }
+
+  /** Pick relations other than a shown relation itself to add the shown objects to, or a new or loaded one (Potlatch 3 RelationSelectPanel). */
+  private addToRelation(shown: Entity | EntityCollection): void {
+    const titles = [...this.graph.relations.values()].filter(r => !r.deleted && r !== shown).map(r => ({ label: r.getDescription(), id: r.id }));
+    titles.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+    const list = element('select', 'tv-list');
+    list.multiple = true;
+    list.size = 12;
+    for (const t of titles) list.add(new Option(`${t.id}: ${t.label}`, String(t.id)));
+    const select = element('button', '', 'Select');
+    select.disabled = true;
+    list.onchange = () => { select.disabled = list.selectedOptions.length === 0; };
+    const newRelation = element('button', '', 'New Relation...');
+    const load = element('button', '', 'Load Relation...');
+    const dialog = openDialog('Select Relation', element('p', '', titles.length === 0 ? 'No relations available' : 'These relations are available:'), list,
+      element('div', 'tv-buttons', newRelation, load, element('span', 'tv-spacer'), select));
+    select.onclick = () => {
+      const undo = new CompositeUndoableAction('Add to relation');
+      for (const o of list.selectedOptions) this.addEntityTo(shown, this.graph.relations.get(Number(o.value))!, undo.push);
+      this.undo.addAction(undo);
+      dialog.close();
+    };
+    newRelation.onclick = () => {
+      const entities = shown instanceof EntityCollection ? shown.entities : [shown];
+      const rel = this.graph.createRelation({}, entities.map(e => ({ type: e.type, ref: e.id, role: '' })), this.undo.addAction);
+      dialog.close();
+      this.openRelationEditor(rel);
+    };
+    load.onclick = () => {
+      dialog.close();
+      this.loadRelationDialog(shown);
+    };
+  }
+
+  /** Add the shown objects to a relation given by its id, loading it if needed (Potlatch 3 RelationLoaderPanel). */
+  private loadRelationDialog(shown: Entity | EntityCollection): void {
+    const id = element('input', 'tv-relation-id');
+    id.inputMode = 'numeric';
+    id.oninput = () => { id.value = id.value.replace(/\D/g, ''); };
+    const load = element('button', '', 'Load');
+    const dialog = openDialog('Load Relation', element('label', '', 'Relation ID: ', id), element('div', 'tv-buttons', element('span', 'tv-spacer'), load));
+    id.focus();
+    id.onkeydown = e => {
+      if (e.key === 'Enter') load.click();
+    };
+    load.onclick = async () => {
+      const relid = Number(id.value);
+      dialog.close();
+      if (!relid) return;
+      if (!this.graph.relations.has(relid)) await this.loadRelation(relid);
+      const rel = this.graph.relations.get(relid);
+      if (!rel || rel.deleted) return;
+      const undo = new CompositeUndoableAction('Add to relation');
+      this.addEntityTo(shown, rel, undo.push);
+      this.undo.addAction(undo);
+    };
+  }
+
+  /** Edit a relation's tags, relations and members in a dialog (Potlatch 3 RelationEditorPanel). */
+  private openRelationEditor(relation: Relation): void {
+    this.editor?.dialog.close();
+    const root = element('div', 'tv-editor');
+    const dialog = openDialog('Edit Relation', root);
+    const viewer = new TagViewer(root, this.undo, this.graph);
+    viewer.onSelect = this.onSelect;
+    viewer.loadRelation = this.loadRelation;
+    viewer.setEntity([relation]);
+    const editor = { dialog, viewer, relation };
+    this.editor = editor;
+    dialog.addEventListener('close', () => {
+      editor.viewer.editor?.dialog.close();
+      if (this.editor === editor) this.editor = null;
+    });
+  }
+
   /** The Simple and Advanced links below the tabs (Potlatch 3 LinkBar). */
   private tabBar(): HTMLElement {
     const bar = element('div', 'tv-bar');
-    for (const [tab, label] of [['simple', 'Simple'], ['advanced', 'Advanced']] as const) {
+    const tabs: [Tab, string][] = [['simple', 'Simple'], ['advanced', 'Advanced']];
+    if (this.shown instanceof Relation) tabs.push(['members', 'Members']);
+    for (const [tab, label] of tabs) {
       const a = link(label, () => {
         this.tab = tab;
         this.render();
@@ -253,11 +479,14 @@ function relatedEntities(entity: Entity): Entity[] {
   return related;
 }
 
-/** A text field for row `key`'s key or value, limited to 255 characters; Enter commits it and Esc restores it. */
-function input(value: string, key: string, field: 'key' | 'value'): HTMLInputElement {
+/**
+ * A text field for row `key`'s key, value or role; Enter commits it and Esc restores it. Keys and values are limited
+ * to 255 characters, as in Potlatch 3.
+ */
+function input(value: string, key: string, field: 'key' | 'value' | 'role', limited = true): HTMLInputElement {
   const el = document.createElement('input');
   el.value = value;
-  el.maxLength = MAX_CHARS;
+  if (limited) el.maxLength = MAX_CHARS;
   el.spellcheck = false;
   el.dataset.key = key;
   el.dataset.field = field;
@@ -266,11 +495,34 @@ function input(value: string, key: string, field: 'key' | 'value'): HTMLInputEle
   el.onkeydown = e => {
     if (e.key === 'Enter') el.blur();
     else if (e.key === 'Escape') {
+      e.preventDefault();
       el.value = value;
       el.blur();
     }
   };
   return el;
+}
+
+/** A relation description with a route's type in bold and cycle network numbers in colour (Potlatch 3 TagViewer.adaptHTMLDescription). */
+function adaptHTMLDescription(text: string): string {
+  return text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
+    .replace(/^route (\w+) /, '<b>$1</b> ')
+    .replace(/ncn (\d+)/, '<span style="color:#FF0000">$1</span>')
+    .replace(/rcn (\d+)/, '<span style="color:#00CCCC">$1</span>')
+    .replace(/lcn (\d+)/, '<span style="color:#0000FF">$1</span>');
+}
+
+/** Open a modal dialog with a title bar and close button, removed once closed (Potlatch 3 TitleWindow). */
+function openDialog(title: string, ...content: (globalThis.Node | string)[]): HTMLDialogElement {
+  const dialog = element('dialog', 'tv-dialog');
+  const close = element('button', 'tv-close', '×');
+  close.title = 'Close';
+  close.onclick = () => dialog.close();
+  dialog.append(element('div', 'tv-title', element('span', '', title), close), ...content);
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
 }
 
 /** A link-style button (Potlatch 3 LinkButton). */

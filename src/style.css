@@ -27,6 +27,28 @@ body { display: flex; flex-direction: column; }
 .tv-bar a.current { color: #000; font-weight: bold; text-decoration: none; }
 .tv-id { padding: 2px 4px 4px; }
 .tv-help { color: #666; margin: 4px; }
+.tv-advanced.tv-small { flex: 1; }
+.tv-advanced:has(+ .tv-small) { flex: 3; }
+.tv-tags td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 4px; }
+.tv-tags td:has(input) { padding-left: 0; }
+.tv-relations th:nth-child(2) { width: 25%; }
+.tv-relations th:last-child, .tv-relations td:last-child { width: 36px; }
+.tv-members th:last-child, .tv-members td:last-child { width: auto; }
+.tv-members tr { cursor: grab; }
+.tv-menu-button { border: 0; background: none; cursor: pointer; padding: 0 2px; font: inherit; }
+.tv-menu { position: fixed; z-index: 10; background: #fff; border: 1px solid #aaa; box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3); font-family: 'DejaVu', sans-serif; font-size: 12px; }
+.tv-menu div { padding: 3px 10px; cursor: pointer; }
+.tv-menu div:hover { background: #cde; }
+.tv-menu div.disabled { color: #999; cursor: default; background: none; }
+.tv-label { padding: 2px 0; }
+.tv-dialog { width: 350px; padding: 0; border: 1px solid #888; font-family: 'DejaVu', sans-serif; font-size: 12px; }
+.tv-dialog > p, .tv-dialog > label, .tv-dialog > .tv-list { margin: 6px; }
+.tv-title { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px; background: #ddd; font-weight: bold; }
+.tv-close { border: 0; background: none; cursor: pointer; font-size: 16px; }
+.tv-list { display: block; width: calc(100% - 12px); }
+.tv-buttons { display: flex; gap: 6px; padding: 6px; background: #eee; }
+.tv-spacer { flex: 1; }
+.tv-editor { height: 390px; display: flex; flex-direction: column; background: #f4f4f4; }
 #options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }
 #options-panel label { display: flex; flex-direction: column; margin-bottom: 6px; }
 #options-panel p { margin: 0; }

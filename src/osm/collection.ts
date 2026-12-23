@@ -1,5 +1,5 @@
 import { CompositeUndoableAction, SetTagAction, type Perform } from './actions';
-import type { Entity, Tags } from './model';
+import type { Entity, Relation, Tags } from './model';
 
 /** The value shown for a tag or role that differs between the selected objects (Potlatch 3 EntityCollection.DIFFERENT). */
 export const DIFFERENT = '<different>';
@@ -35,6 +35,54 @@ export class EntityCollection {
   renameTag(oldKey: string, newKey: string, performAction: Perform): void {
     const undo = new CompositeUndoableAction('Rename tag on selection');
     for (const e of this.entities) if (e.tags[oldKey] !== undefined) e.renameTag(oldKey, newKey, undo.push);
+    performAction(undo);
+  }
+
+  /**
+   * Each relation of the objects once, with their role, `DIFFERENT` where they differ, and whether all the objects are
+   * in it (Potlatch 3 EntityCollection.getRelationMemberships).
+   */
+  get relationMemberships(): { relation: Relation; role: string; universal: boolean }[] {
+    const relations = new Map<Relation, { role: string; count: number }>();
+    for (const e of this.entities) {
+      for (const rel of e.parentRelations) {
+        for (const i of rel.findEntityMemberIndexes(e)) {
+          const role = rel.members[i].role;
+          const r = relations.get(rel);
+          if (!r) relations.set(rel, { role, count: 0 });
+          else if (r.role !== role) r.role = DIFFERENT;
+        }
+        const r = relations.get(rel);
+        if (r) r.count++;
+      }
+    }
+    return [...relations].map(([relation, r]) => ({ relation, role: r.role, universal: r.count === this.entities.length }));
+  }
+
+  /** Give every membership of the objects in `relation` the role, as one action; the role `DIFFERENT` changes nothing. */
+  setRole(relation: Relation, role: string, performAction: Perform): void {
+    if (role === DIFFERENT) return;
+    const undo = new CompositeUndoableAction('Set role on selection');
+    for (const e of this.entities) {
+      for (const i of relation.findEntityMemberIndexes(e)) {
+        if (relation.members[i].role !== role) relation.setMember(i, { type: e.type, ref: e.id, role }, undo.push);
+      }
+    }
+    performAction(undo);
+  }
+
+  /** Add the objects that are not in `relation` to it, with no role, as one action. */
+  addToRelation(relation: Relation, performAction: Perform): void {
+    const undo = new CompositeUndoableAction('Add selection to relation');
+    for (const e of this.entities) if (relation.findEntityMemberIndex(e) === -1) relation.appendMember({ type: e.type, ref: e.id, role: '' }, undo.push);
+    performAction(undo);
+  }
+
+  /** Remove the objects from `relation` as one action, deleting it when nothing else is left in it. */
+  removeFromRelation(relation: Relation, performAction: Perform): void {
+    const undo = new CompositeUndoableAction('Remove selection from relations');
+    if (relation.members.every(m => this.entities.some(e => e.type === m.type && e.id === m.ref))) relation.remove(undo.push);
+    else for (const e of this.entities) if (relation.findEntityMemberIndex(e) !== -1) relation.removeMember(e, undo.push);
     performAction(undo);
   }
 }

@@ -21,12 +21,16 @@ const VIEWS = {
   'jerusalem-z18-node': '?bg=none&way=1078556618',
   'jerusalem-z18-multiple': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
   'jerusalem-z18-drawing': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
-  'tag-panel': '?bg=none&way=1078556618'
+  'tag-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
 /** Views whose screenshot is of the tag panel rather than the map. */
 const PANELS = new Set(['tag-panel']);
 /** Edits made before a view's screenshot, run in the page. */
 const SETUP = {
+  'tag-panel': () => {
+    const { controller, graph } = window.p4;
+    controller.select([graph.ways.get(1333350164)]);
+  },
   'jerusalem-z18-node': () => {
     const { controller, graph } = window.p4;
     controller.select([graph.ways.get(1078556618).nodes[1]]);

@@ -309,7 +309,9 @@ const controller = new EditController(graph, undo, renderer, {
   redraw: () => view.redraw(),
   redrawDrag: () => view.redrawDrag()
 });
-const tagViewer = new TagViewer(sidebar, undo);
+const tagViewer = new TagViewer(sidebar, undo, graph);
+tagViewer.onSelect = sel => controller.select(sel);
+tagViewer.loadRelation = id => loadEntity('relation', id);
 controller.onSelectionChange = sel => {
   tagViewer.setEntity(sel);
   updateHash();
@@ -334,6 +336,7 @@ undo.onChange = () => {
   setTimeout(() => tagViewer.refresh());
 };
 document.addEventListener('keydown', e => {
+  if (document.querySelector('dialog[open]')) return;
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
   if (controller.keyEvent(e)) {
     e.preventDefault();
