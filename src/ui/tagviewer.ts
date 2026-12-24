@@ -513,7 +513,7 @@ function adaptHTMLDescription(text: string): string {
 }
 
 /** Open a modal dialog with a title bar and close button, removed once closed (Potlatch 3 TitleWindow). */
-function openDialog(title: string, ...content: (globalThis.Node | string)[]): HTMLDialogElement {
+export function openDialog(title: string, ...content: (globalThis.Node | string)[]): HTMLDialogElement {
   const dialog = element('dialog', 'tv-dialog');
   const close = element('button', 'tv-close', '×');
   close.title = 'Close';
@@ -526,7 +526,7 @@ function openDialog(title: string, ...content: (globalThis.Node | string)[]): HT
 }
 
 /** A link-style button (Potlatch 3 LinkButton). */
-function link(label: string, onclick: () => void): HTMLAnchorElement {
+export function link(label: string, onclick: () => void): HTMLAnchorElement {
   const a = document.createElement('a');
   a.textContent = label;
   a.href = '#';
@@ -538,7 +538,7 @@ function link(label: string, onclick: () => void): HTMLAnchorElement {
 }
 
 /** Create an element with a class and children. */
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
+export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   if (className) el.className = className;
   el.append(...children);

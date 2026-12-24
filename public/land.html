@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Potlatch 4 login</title>
+</head>
+<body>
+  <p>Logging in to Potlatch 4. You can close this window.</p>
+  <script>
+    const params = new URLSearchParams(location.search);
+    new BroadcastChannel('potlatch4-login').postMessage({
+      code: params.get('code'), state: params.get('state'), error: params.get('error'), error_description: params.get('error_description')
+    });
+    setTimeout(() => close(), 200);
+  </script>
+</body>
+</html>

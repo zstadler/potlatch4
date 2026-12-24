@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import { UndoStack } from '../src/osm/actions';
+import { ApiError, SERVERS } from '../src/osm/api';
+import { Graph } from '../src/osm/model';
+import { changesetTags, classifyError, Uploader } from '../src/osm/save';
+
+/** Five nodes, two ways and a route, loaded from the server. */
+function small(): Graph {
+  const g = new Graph();
+  g.loadJSON({ elements: [
+    { type: 'node', id: 1, lat: 0, lon: 0, version: 1 },
+    { type: 'node', id: 2, lat: 0, lon: 0.001, version: 1 },
+    { type: 'node', id: 3, lat: 0, lon: 0.002, version: 1 },
+    { type: 'node', id: 4, lat: 0.001, lon: 0.002, version: 1 },
+    { type: 'node', id: 5, lat: 0.001, lon: 0, version: 2, tags: { amenity: 'cafe' } },
+    { type: 'way', id: 10, version: 3, nodes: [1, 2, 3], tags: { highway: 'path' } },
+    { type: 'way', id: 11, version: 1, nodes: [3, 4] },
+    { type: 'relation', id: 20, version: 1, tags: { type: 'route' }, members: [{ type: 'way', ref: 10, role: '' }, { type: 'node', ref: 5, role: 'stop' }] }
+  ] } as never);
+  return g;
+}
+
+/** An uploader for `g` with changeset 7 open. */
+function uploader(g: Graph): Uploader {
+  const up = new Uploader(SERVERS[0], g);
+  up.changeset = { id: 7, box: null };
+  return up;
+}
+
+describe('Saving (Potlatch 3 XMLConnection)', () => {
+  it('has nothing to save until something changes', () => {
+    const g = small();
+    const up = uploader(g);
+    expect(up.hasChanges()).toBe(false);
+    g.ways.get(11)!.setTag('name', 'A', new UndoStack().addAction);
+    expect(up.hasChanges()).toBe(true);
+  });
+
+  it('writes created, modified and deleted objects in the order the server needs, without discarded tags', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const n = g.createNode({ shop: 'bakery', created_by: 'x' }, 0.0005, 0.0005, undo.addAction);
+    const w = g.createWay({}, [g.nodes.get(4)!, n], undo.addAction);
+    g.relations.get(20)!.appendMember({ type: 'way', ref: w.id, role: 'a&"b' }, undo.addAction);
+    g.nodes.get(5)!.remove(undo.addAction);
+    const gone = g.createNode({}, 1, 1, undo.addAction);
+    gone.remove(undo.addAction);
+    expect(uploader(g).osmChange()).toBe('<osmChange version="0.6">'
+      + `<create><node id="${n.id}" version="0" changeset="7" lat="0.0005" lon="0.0005"><tag k="shop" v="bakery"/></node>`
+      + `<way id="${w.id}" version="0" changeset="7"><nd ref="4"/><nd ref="${n.id}"/></way></create>`
+      + '<modify><relation id="20" version="1" changeset="7"><tag k="type" v="route"/><member type="way" ref="10" role=""/>'
+      + `<member type="way" ref="${w.id}" role="a&#38;&#34;b"/></relation></modify>`
+      + '<delete><node id="5" version="2" changeset="7"/></delete></osmChange>');
+  });
+
+  it('renumbers what was created, drops what was deleted and marks the rest saved from the diffResult', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const n = g.createNode({ created_by: 'x' }, 0.0005, 0.0005, undo.addAction);
+    g.relations.get(20)!.appendMember({ type: 'node', ref: n.id, role: '' }, undo.addAction);
+    g.nodes.get(5)!.remove(undo.addAction);
+    const up = uploader(g);
+    up.applyDiff(`<diffResult><node old_id="${n.id}" new_id="900" new_version="1"/><relation old_id="20" new_id="20" new_version="2"/><node old_id="5"/></diffResult>`);
+    expect(g.nodes.get(900)).toBe(n);
+    expect(g.nodes.has(-1)).toBe(false);
+    expect(n.tags).toEqual({});
+    expect(g.relations.get(20)!.members.map(m => m.ref)).toEqual([10, 900]);
+    expect(g.relations.get(20)!.version).toBe(2);
+    expect(g.nodes.has(5)).toBe(false);
+    expect(up.hasChanges()).toBe(false);
+  });
+
+  it('offers a new changeset when an edit is more than 300 km from what was saved in the open one', () => {
+    const g = small();
+    const up = uploader(g);
+    up.osmChange();
+    expect(up.isAfar()).toBe(false);
+    g.ways.get(10)!.setTag('name', 'A', new UndoStack().addAction);
+    up.osmChange();
+    g.createNode({}, 0, 2.6, new UndoStack().addAction);
+    expect(up.isAfar()).toBe(false);
+    g.createNode({}, 0, 2.8, new UndoStack().addAction);
+    expect(up.isAfar()).toBe(true);
+  });
+
+  it('adds Potlatch 4 and its version to the changeset tags', () => {
+    expect(changesetTags()).toEqual({ created_by: 'Potlatch 4', version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
+  });
+
+  it('replaces an object with the server version before retrying', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const w = g.ways.get(10)!;
+    w.removeNodeByIndex(2, undo.addAction);
+    w.setTag('highway', 'track', undo.addAction);
+    g.revertJSON(w, { elements: [
+      { type: 'way', id: 10, version: 4, nodes: [1, 2, 6], tags: { highway: 'footway' } },
+      { type: 'node', id: 6, lat: 0, lon: 0.003, version: 1 }
+    ] } as never);
+    expect(w.nodes.map(n => n.id)).toEqual([1, 2, 6]);
+    expect(w.tags).toEqual({ highway: 'footway' });
+    expect([w.version, w.modified]).toEqual([4, false]);
+    expect(g.nodes.get(6)!.parents.has(w)).toBe(true);
+    expect(g.nodes.get(3)!.parents.has(w)).toBe(false);
+  });
+});
+
+describe('Upload errors (Potlatch 3 XMLConnection.diffUploadAPIError)', () => {
+  const kind = (status: number, message: string) => {
+    const e = classifyError(new ApiError(status, message), small());
+    return `${e.kind}${e.entity ? ` ${e.entity.type} ${e.entity.id}` : ''}`;
+  };
+
+  it('finds the object each kind of error is about', () => {
+    expect(kind(409, 'Version mismatch: Provided 2, server had: 3 of Way 10')).toBe('conflict way 10');
+    expect(kind(409, 'The changeset 7 was closed at 2026-12-24 10:00:00 UTC')).toBe('changeset');
+    expect(kind(410, 'The node with the id 5 has already been deleted')).toBe('deleted node 5');
+    expect(kind(412, 'Precondition failed: Node 3 is still used by ways 11.')).toBe('inuse node 3');
+    expect(kind(412, 'Precondition failed: The relation 20 is used in relation 30.')).toBe('inuse relation 20');
+    expect(kind(412, 'Precondition failed: Way 11 still used by relations 20.')).toBe('inuse way 11');
+    expect(kind(412, 'Precondition failed: Way 10 requires the nodes with id in (99), which either do not exist, or are not visible.')).toBe('entity way 10');
+    expect(kind(412, 'Something new')).toBe('bug');
+    expect(kind(400, 'Element way/11 has duplicate tags with key name')).toBe('entity way 11');
+    expect(kind(404, 'Not found')).toBe('bug');
+    expect(kind(500, 'Internal error')).toBe('server');
+  });
+
+  it('treats an error about an object that is not loaded as unexpected', () => {
+    expect(kind(409, 'Version mismatch: Provided 2, server had: 3 of Way 99')).toBe('bug');
+  });
+});

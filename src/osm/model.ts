@@ -12,7 +12,7 @@ const UNINTERESTING = new Set(['attribution', 'created_by', 'source', 'odbl', 'n
 
 /** Base class for OSM entities. Parents are the ways and relations that contain this entity. */
 export abstract class Entity {
-  readonly id: number;
+  id: number;
   tags: Tags;
   version: number;
   parents = new Set<Way | Relation>();
@@ -555,6 +555,58 @@ export class Graph {
     for (const m of members) this.entity(m.type, m.ref)?.parents.add(relation);
     performAction(new CreateEntityAction(relation, () => this.relations.set(relation.id, relation)));
     return relation;
+  }
+
+  /**
+   * Give a saved entity the id and version the server gave it, updating the relations that refer to it (Potlatch 3
+   * Connection.renumberNode, renumberWay and renumberRelation).
+   */
+  renumber(entity: Entity, id: number, version: number): void {
+    const map = this.map(entity.type);
+    const oldId = entity.id;
+    map.delete(oldId);
+    entity.id = id;
+    entity.version = version;
+    map.set(id, entity);
+    for (const r of this.relations.values()) {
+      for (const m of r.members) if (m.type === entity.type && m.ref === oldId) m.ref = id;
+    }
+  }
+
+  /** Drop an entity that is deleted on the server (Potlatch 3 Connection.killNode, killWay and killRelation). */
+  forget(entity: Entity): void {
+    this.map(entity.type).delete(entity.id);
+  }
+
+  /**
+   * Replace a loaded entity with the server's version in `json`, loading anything new that it refers to, as Potlatch 3
+   * does before retrying an upload that conflicts (Connection.revertBeforeUpload).
+   */
+  revertJSON(entity: Entity, json: { elements: JsonElement[] }): void {
+    this.loadJSON(json);
+    const e = json.elements.find(x => x.type === entity.type && x.id === entity.id);
+    if (!e) return;
+    entity.tags = e.tags ?? {};
+    entity.version = e.version ?? 0;
+    entity.modified = false;
+    entity.deleted = false;
+    if (entity instanceof Node) {
+      entity.lat = e.lat!;
+      entity.lon = e.lon!;
+    } else if (entity instanceof Way) {
+      for (const n of entity.nodes) n.parents.delete(entity);
+      entity.nodes = (e.nodes ?? []).flatMap(ref => this.nodes.get(ref) ?? []);
+      for (const n of entity.nodes) n.parents.add(entity);
+    } else if (entity instanceof Relation) {
+      for (const m of entity.members) this.entity(m.type, m.ref)?.parents.delete(entity);
+      entity.members = e.members ?? [];
+      for (const m of entity.members) this.entity(m.type, m.ref)?.parents.add(entity);
+    }
+  }
+
+  /** The map that holds entities of a type. */
+  private map(type: EntityType): Map<number, Entity> {
+    return type === 'node' ? this.nodes : type === 'way' ? this.ways : this.relations;
   }
 
   /** Undeleted nodes at exactly this position (Potlatch 3 Connection.getNodesAtPosition). */

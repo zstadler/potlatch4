@@ -148,6 +148,13 @@ export class UndoStack {
     this.onChange();
   };
 
+  /** Forget all actions, after a save or a change made outside the stack (Potlatch 3 MainUndoStack.breakUndo). */
+  breakUndo(): void {
+    this.undoActions = [];
+    this.redoActions = [];
+    this.onChange();
+  }
+
   /** The action that the next undo undoes. */
   get lastAction(): UndoableAction | null {
     return this.undoActions[this.undoActions.length - 1] ?? null;

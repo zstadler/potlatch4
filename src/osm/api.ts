@@ -1,5 +1,43 @@
 export const API_URL = 'https://api.openstreetmap.org/api/0.6/';
 
+/** An OSM server to load from and save to, with the site that logs users in and this app's client ID there. */
+export interface Server {
+  id: 'live' | 'dev';
+  name: string;
+  api: string;
+  web: string;
+  clientId: string;
+}
+
+/** The main OpenStreetMap server and its development server; the client IDs come from the build. */
+export const SERVERS: Server[] = [
+  { id: 'live', name: 'OpenStreetMap', api: API_URL, web: 'https://www.openstreetmap.org', clientId: import.meta.env.VITE_OSM_CLIENT_ID ?? '' },
+  { id: 'dev', name: 'OpenStreetMap dev server', api: 'https://master.apis.dev.openstreetmap.org/api/0.6/', web: 'https://master.apis.dev.openstreetmap.org', clientId: import.meta.env.VITE_OSM_DEV_CLIENT_ID ?? '' }
+];
+
+/** An API error, with its HTTP status and the server's message. */
+export class ApiError extends Error {
+  status: number;
+
+  /** Make an error from a status and message. */
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Send an authorized request to the API, failing with an `ApiError` unless it succeeds, and return the response text. */
+export async function apiRequest(server: Server, token: string, method: string, path: string, body?: string): Promise<string> {
+  const response = await fetch(`${server.api}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'text/xml' }) },
+    body
+  });
+  const text = await response.text();
+  if (!response.ok) throw new ApiError(response.status, text);
+  return text;
+}
+
 export interface BBox {
   west: number;
   south: number;

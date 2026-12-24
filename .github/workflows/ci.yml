@@ -20,6 +20,8 @@ jobs:
         env:
           # Built-in Mapbox token for the published site; restrict it to the site's URL in the Mapbox account
           VITE_MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
+          VITE_OSM_CLIENT_ID: ${{ secrets.OSM_CLIENT_ID }}
+          VITE_OSM_DEV_CLIENT_ID: ${{ secrets.OSM_DEV_CLIENT_ID }}
       - name: Unit tests
         run: npm test
       - name: Browser checks
