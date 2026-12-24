@@ -1249,15 +1249,21 @@ try {
   await waitFor(async () => (await dialogText()).includes('A server error occurred'));
   await clickDialog('Yes');
   await waitFor(async () => (await dialogText()).includes('no longer valid'));
+  await sp.evaluate(() => {
+    const status = document.getElementById('status');
+    const observer = new MutationObserver(() => {
+      if (status.textContent !== 'Changes successfully saved') return;
+      observer.disconnect();
+      window.p4.graph.createNode({ amenity: 'bench' }, 28, 34.9, window.p4.undo.addAction);
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', keyCode: 83, bubbles: true }));
+    });
+    observer.observe(status, { childList: true, characterData: true, subtree: true });
+  });
   await clickDialog('Yes');
   await waitFor(async () => (await sStatus()) === 'Changes successfully saved');
   check('Yes retries after a server error, and a closed changeset is replaced by a new one', calls('changeset/create').length === 3 && calls('changeset/103/upload').length === 1);
-  const farEdit = async () => {
-    await sp.evaluate(() => window.p4.graph.createNode({ amenity: 'bench' }, 28, 34.9, window.p4.undo.addAction));
-    await sKey('s');
-  };
-  await farEdit();
-  await waitFor(async () => (await dialogText()).includes('a long way away'));
+  const asked = await waitFor(async () => (await dialogText()).includes('a long way away'));
+  check('S as soon as a save ends starts the next save, here with an edit far from the open changeset', asked, await dialogText());
   await sp.click('dialog .sd-remember input');
   await clickDialog('Yes');
   await waitFor(async () => (await dialogText()).includes('Save Changes'));

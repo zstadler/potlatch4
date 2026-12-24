@@ -130,6 +130,9 @@ export class SaveManager {
     const saveButton = element('button', '', 'Save >');
     const dialog = openDialog('Save Changes', panes, tabs, element('div', 'tv-buttons', dataButton, element('span', 'tv-spacer'), closeLabel, cancel, saveButton));
     dialog.classList.add('sd-dialog');
+    let finish = () => {};
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    dialog.addEventListener('close', () => finish());
     cancel.onclick = () => dialog.close();
     comment.oninput = () => {
       const i = tags.findIndex(t => t.k === 'comment');
@@ -165,8 +168,10 @@ export class SaveManager {
           dataButton.hidden = false;
           if (closeBox.checked) await up.closeChangeset(token).catch(() => this.host.status("Couldn't close changeset"));
           this.host.changed();
-          this.host.status('Changes successfully saved');
           dialog.close();
+          // The close event comes in a later task; ending now lets an S right after the save start the next one.
+          finish();
+          this.host.status('Changes successfully saved');
         }
       } catch (e) {
         status(e instanceof ApiError && e.status === 401 ? this.expired() : `Error creating changeset: ${(e as Error).message}`, true);
@@ -176,11 +181,9 @@ export class SaveManager {
     };
     saveButton.onclick = () => start(true);
     showTab(simple);
-    return new Promise(resolve => {
-      dialog.addEventListener('close', () => resolve());
-      if (up.changeset) start(false);
-      else comment.focus();
-    });
+    if (up.changeset) start(false);
+    else comment.focus();
+    return finished;
   }
 
   /** Forget an expired login and say so. */
