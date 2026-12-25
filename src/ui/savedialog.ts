@@ -17,6 +17,8 @@ export interface SaveHost {
   server(): Server;
   uploader(): Uploader;
   status(text: string): void;
+  /** Show whether a login is stored, after a login or logout. */
+  loginChanged(): void;
   /** Deselect before saving, as Potlatch 3 does. */
   beforeSave(): void;
   /** Redraw and forget the undo history after a save or a change made outside it. */
@@ -88,7 +90,9 @@ export class SaveManager {
     const dialog = openDialog('Log in', element('p', '', `Log in to ${this.host.server().name} in the window that opened, to save your changes. Close this dialog to cancel.`));
     dialog.addEventListener('close', cancel);
     try {
-      return await pending;
+      const token = await pending;
+      this.host.loginChanged();
+      return token;
     } catch (e) {
       if (!dialog.open) return null;
       this.host.status((e as Error).message);
@@ -158,17 +162,31 @@ export class SaveManager {
           status('Creating changeset');
           await up.createChangeset(token, changesetTagValues);
         }
+        const used = up.changeset!.tags;
         status(`Saving to changeset ${up.changeset!.id}`);
         status('Uploading changes');
-        const xml = await this.upload(token, changesetTagValues, status);
+        const xml = await this.upload(token, status, sent => {
+          data.value = sent;
+          dataButton.hidden = false;
+        });
+        if (xml === false) {
+          tags.splice(0, tags.length, ...Object.entries(used).map(([k, v]) => ({ k, v })));
+          comment.value = used.comment ?? '';
+          progress.replaceChildren();
+          tabs.hidden = false;
+          closeLabel.hidden = false;
+          saveButton.disabled = false;
+          dataButton.hidden = true;
+          showTab(simple);
+          comment.focus();
+          return;
+        }
         if (xml === null) {
           status('Failure when uploading data', true);
         } else {
-          data.value = xml;
-          dataButton.hidden = false;
           if (closeBox.checked) await up.closeChangeset(token).catch(() => this.host.status("Couldn't close changeset"));
           this.host.changed();
-          dialog.close();
+          if (panes.firstChild !== data) dialog.close();
           // The close event comes in a later task; ending now lets an S right after the save start the next one.
           finish();
           this.host.status('Changes successfully saved');
@@ -189,18 +207,20 @@ export class SaveManager {
   /** Forget an expired login and say so. */
   private expired(): string {
     logout(this.host.server());
+    this.host.loginChanged();
     return 'Your login has expired. Save again to log in.';
   }
 
   /**
-   * Upload, asking what to do when the server refuses, and retrying as the answer says; returns the osmChange sent, or
-   * null when the upload was given up (Potlatch 3 XMLConnection.diffUploadAPIError and Connection's error handlers).
+   * Upload, passing each osmChange to `sending`, asking what to do when the server refuses, and retrying as the answer
+   * says; returns the osmChange sent, null when the upload was given up, or false when a new changeset is needed
+   * (Potlatch 3 XMLConnection.diffUploadAPIError and Connection's error handlers).
    */
-  private async upload(token: string, tags: Tags, status: (text: string, fail?: boolean) => void): Promise<string | null> {
+  private async upload(token: string, status: (text: string, fail?: boolean) => void, sending: (xml: string) => void): Promise<string | null | false> {
     const up = this.host.uploader();
     for (;;) {
       try {
-        return await up.upload(token);
+        return await up.upload(token, sending);
       } catch (e) {
         if (!(e instanceof ApiError)) {
           status(`Couldn't upload data: ${(e as Error).message}`, true);
@@ -225,8 +245,7 @@ export class SaveManager {
           this.host.changed();
         } else if (error.kind === 'changeset') {
           up.changeset = null;
-          await up.createChangeset(token, tags);
-          status(`Saving to changeset ${up.changeset!.id}`);
+          return false;
         }
       }
     }

@@ -52,6 +52,7 @@ body { display: flex; flex-direction: column; }
 #options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }
 #options-panel label { display: flex; flex-direction: column; margin-bottom: 6px; }
 #options-panel p { margin: 0; }
+.map-message { margin: 40px; font-size: 16px; }
 #server-badge { background: #e8890c; color: #fff; padding: 1px 6px; border-radius: 3px; }
 .sd-dialog { width: 380px; }
 .sd-panes { height: 250px; display: flex; flex-direction: column; }

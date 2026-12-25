@@ -25,8 +25,8 @@ export function changesetTags(): Tags {
 export class Uploader {
   readonly server: Server;
   readonly graph: Graph;
-  /** The open changeset, with the area of what was saved in it. */
-  changeset: { id: number; box: { south: number; west: number; north: number; east: number } | null } | null = null;
+  /** The open changeset, with its tags and the area of what was saved in it. */
+  changeset: { id: number; tags: Tags; box: { south: number; west: number; north: number; east: number } | null } | null = null;
 
   /** Save `graph` to `server`. */
   constructor(server: Server, graph: Graph) {
@@ -44,7 +44,7 @@ export class Uploader {
     const xml = `<osm version="0.6"><changeset>${Object.entries(tags).map(([k, v]) => `<tag k="${escape(k)}" v="${escape(v)}"/>`).join('')}</changeset></osm>`;
     const result = await apiRequest(this.server, token, 'PUT', 'changeset/create', xml);
     if (!/^\d+$/.test(result.trim())) throw new ApiError(0, result);
-    this.changeset = { id: Number(result), box: null };
+    this.changeset = { id: Number(result), tags, box: null };
   }
 
   /** Close the open changeset (Potlatch 3 XMLConnection.closeChangeset). */
@@ -72,9 +72,13 @@ export class Uploader {
       + `${block('delete', [...deleted(g.relations), ...deleted(g.ways), ...deleted(g.nodes)])}</osmChange>`;
   }
 
-  /** Upload the changes and apply the server's answer; returns the osmChange sent. Fails with an `ApiError`. */
-  async upload(token: string): Promise<string> {
+  /**
+   * Upload the changes, passing the osmChange to `sending` first, and apply the server's answer; returns the osmChange
+   * sent. Fails with an `ApiError`.
+   */
+  async upload(token: string, sending?: (xml: string) => void): Promise<string> {
     const xml = this.osmChange();
+    sending?.(xml);
     this.applyDiff(await apiRequest(this.server, token, 'POST', `changeset/${this.changeset!.id}/upload`, xml));
     return xml;
   }
@@ -147,24 +151,25 @@ export function classifyError(error: ApiError, graph: Graph): UploadError {
   switch (error.status) {
     case 409:
       if (/changeset/i.test(message)) return { kind: 'changeset', message };
-      if ((m = message.match(/mismatch.+had: (\d+) of (\w+) (\d+)/i))) return about('conflict', m[2], m[3]);
+      if ((m = message.match(/mismatch.+had: (\d+) of (\w+) (-?\d+)/i))) return about('conflict', m[2], m[3]);
       break;
     case 410:
-      if ((m = message.match(/The (\w+) with the id (\d+)/i))) return about('deleted', m[1], m[2]);
+      if ((m = message.match(/The (\w+) with the id (-?\d+)/i))) return about('deleted', m[1], m[2]);
       break;
     case 412:
-      if ((m = message.match(/Node (\d+) is still used/i))) return about('inuse', 'node', m[1]);
-      if ((m = message.match(/relation (\d+) is used/i))) return about('inuse', 'relation', m[1]);
-      if ((m = message.match(/Way (\d+) still used/i))) return about('inuse', 'way', m[1]);
-      if ((m = message.match(/Cannot update (\w+) (\d+)/i))) return about('entity', m[1], m[2]);
-      if ((m = message.match(/Relation with id (\d+)/i))) return about('entity', 'relation', m[1]);
-      if ((m = message.match(/Way (\d+) requires the nodes/i))) return about('entity', 'way', m[1]);
+      if ((m = message.match(/Node (-?\d+) is still used/i))) return about('inuse', 'node', m[1]);
+      if ((m = message.match(/relation (-?\d+) is used/i))) return about('inuse', 'relation', m[1]);
+      if ((m = message.match(/Way (-?\d+) is still used/i))) return about('inuse', 'way', m[1]);
+      if ((m = message.match(/Cannot update (\w+) (-?\d+)/i))) return about('entity', m[1], m[2]);
+      if ((m = message.match(/Relation with id (-?\d+)/i))) return about('entity', 'relation', m[1]);
+      if ((m = message.match(/(Way|Relation) (-?\d+) requires the/i))) return about('entity', m[1], m[2]);
       return { kind: 'bug', message };
     case 404:
       return { kind: 'bug', message };
     case 400:
-      if ((m = message.match(/Element (\w+)\/(\d+)/i))) return about('entity', m[1], m[2]);
-      if ((m = message.match(/You tried to add \d+ nodes to way (\d+)/i))) return about('entity', 'way', m[1]);
+      if ((m = message.match(/Element (\w+)\/(-?\d+)/i))) return about('entity', m[1], m[2]);
+      if ((m = message.match(/(Node|Way|Relation) (-?\d+) has duplicate tags/i))) return about('entity', m[1], m[2]);
+      if ((m = message.match(/You tried to add \d+ (?:nodes|members) to (way|relation) (-?\d+)/i))) return about('entity', m[1], m[2]);
       return { kind: 'bug', message };
   }
   return { kind: 'server', message };

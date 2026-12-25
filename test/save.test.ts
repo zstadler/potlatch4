@@ -23,7 +23,7 @@ function small(): Graph {
 /** An uploader for `g` with changeset 7 open. */
 function uploader(g: Graph): Uploader {
   const up = new Uploader(SERVERS[0], g);
-  up.changeset = { id: 7, box: null };
+  up.changeset = { id: 7, tags: {}, box: null };
   return up;
 }
 
@@ -106,23 +106,36 @@ describe('Saving (Potlatch 3 XMLConnection)', () => {
 });
 
 describe('Upload errors (Potlatch 3 XMLConnection.diffUploadAPIError)', () => {
-  const kind = (status: number, message: string) => {
-    const e = classifyError(new ApiError(status, message), small());
+  const kind = (status: number, message: string, g = small()) => {
+    const e = classifyError(new ApiError(status, message), g);
     return `${e.kind}${e.entity ? ` ${e.entity.type} ${e.entity.id}` : ''}`;
   };
 
-  it('finds the object each kind of error is about', () => {
+  it('finds the object each kind of error is about, in the messages of cgimap, which answers uploads', () => {
     expect(kind(409, 'Version mismatch: Provided 2, server had: 3 of Way 10')).toBe('conflict way 10');
     expect(kind(409, 'The changeset 7 was closed at 2026-12-24 10:00:00 UTC')).toBe('changeset');
+    expect(kind(409, 'Changeset mismatch: Provided 8 but only 7 is allowed')).toBe('changeset');
     expect(kind(410, 'The node with the id 5 has already been deleted')).toBe('deleted node 5');
     expect(kind(412, 'Precondition failed: Node 3 is still used by ways 11.')).toBe('inuse node 3');
-    expect(kind(412, 'Precondition failed: The relation 20 is used in relation 30.')).toBe('inuse relation 20');
-    expect(kind(412, 'Precondition failed: Way 11 still used by relations 20.')).toBe('inuse way 11');
-    expect(kind(412, 'Precondition failed: Way 10 requires the nodes with id in (99), which either do not exist, or are not visible.')).toBe('entity way 10');
+    expect(kind(412, 'Precondition failed: Node 5 is still used by relations 20.')).toBe('inuse node 5');
+    expect(kind(412, 'Precondition failed: The relation 20 is used in relations 30.')).toBe('inuse relation 20');
+    expect(kind(412, 'Precondition failed: Way 11 is still used by relations 20.')).toBe('inuse way 11');
+    expect(kind(412, 'Precondition failed: Way 10 requires the nodes with id in 99, which either do not exist, or are not visible.')).toBe('entity way 10');
+    expect(kind(412, 'Precondition failed: Relation 20 requires the ways with id in 98, which either do not exist, or are not visible.')).toBe('entity relation 20');
     expect(kind(412, 'Something new')).toBe('bug');
-    expect(kind(400, 'Element way/11 has duplicate tags with key name')).toBe('entity way 11');
+    expect(kind(400, 'Way 11 has duplicate tags with key name at line 1, column 120')).toBe('entity way 11');
+    expect(kind(400, 'You tried to add 2001 nodes to way 10, however only 2000 are allowed')).toBe('entity way 10');
+    expect(kind(400, 'You tried to add 32001 members to relation 20, however only 32000 are allowed')).toBe('entity relation 20');
     expect(kind(404, 'Not found')).toBe('bug');
     expect(kind(500, 'Internal error')).toBe('server');
+  });
+
+  it('finds new objects by their negative ids', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const way = g.createWay({}, [g.nodes.get(1)!, g.nodes.get(4)!], undo.addAction);
+    expect(kind(412, `Precondition failed: Way ${way.id} requires the nodes with id in 99, which either do not exist, or are not visible.`, g)).toBe(`entity way ${way.id}`);
+    expect(kind(400, `Way ${way.id} has duplicate tags with key name at line 1, column 120`, g)).toBe(`entity way ${way.id}`);
   });
 
   it('treats an error about an object that is not loaded as unexpected', () => {

@@ -371,6 +371,14 @@ try {
   await key('Delete');
   e = await edit();
   check('Delete deletes the selected POI', e.state === 'NoSelection' && e.nodes === 0, JSON.stringify(e));
+  await p.evaluate(() => { window.p4.view.slowRedraw = window.p4.view.redraw; window.p4.view.redraw = () => {}; });
+  await p.mouse.click(box.x + poiAt.x, box.y + poiAt.y);
+  await p.mouse.click(box.x + poiAt.x, box.y + poiAt.y);
+  await p.evaluate(() => { window.p4.view.redraw = window.p4.view.slowRedraw; window.p4.view.redraw(); });
+  await frame();
+  e = await edit();
+  check('a double click whose second click comes before the first node is drawn still adds a POI, not a way', e.state === 'SelectedPOINode' && e.ways.length === 0 && e.nodes === 1, JSON.stringify(e));
+  await key('Delete');
 
   const d1 = await freeNear({ x: 300, y: 600 });
   const d2 = await freeNear({ x: d1.x + 60, y: d1.y });
@@ -860,6 +868,14 @@ try {
   await key('PageUp');
   await new Promise(r => setTimeout(r, 600));
   check('Page Up zooms in', (await p.evaluate(() => window.p4.view.zoom)) > z0e);
+  await p.evaluate(() => document.activeElement.blur());
+  const ll2 = await p.evaluate(() => window.p4.view.map.getCenter().toArray());
+  const c2 = await p.evaluate(ll => window.p4.view.map.project(ll).x, ll2);
+  await key('ArrowLeft', true);
+  await new Promise(r => setTimeout(r, 600));
+  const ll3 = await p.evaluate(ll => window.p4.view.map.project(ll).x, ll2);
+  const half = await p.evaluate(() => window.p4.view.map.getContainer().clientWidth / 2);
+  check('with the map not focused, Shift+arrow pans by half the view, as in Potlatch 3', Math.abs(ll3 - c2 - half) < 1, `${c2} -> ${ll3}, half ${half}`);
   await p.close();
 
   ({ p } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165'));
@@ -1164,12 +1180,13 @@ try {
     if (/^changeset\/\d+\/close$/.test(path)) return reply('');
     if (/^changeset\/\d+\/upload$/.test(path)) {
       const next = osm.uploads.shift();
-      if (next) return reply(next.body, next.status);
+      if (next?.status) return reply(next.body, next.status);
       const results = [...call.body.matchAll(/<(node|way|relation) id="(-?\d+)" version="(\d+)"[^>]*?(\/?)>/g)].map(([, type, id, version, root]) => {
         const deleted = root === '/' && !call.body.includes(`<create><${type} id="${id}"`);
         return deleted ? `<${type} old_id="${id}"/>` : `<${type} old_id="${id}" new_id="${Number(id) < 0 ? 5000 - Number(id) : id}" new_version="${Number(version) + 1}"/>`;
       });
-      return reply(`<diffResult>${results.join('')}</diffResult>`, 200, 'text/xml');
+      const answer = reply(`<diffResult>${results.join('')}</diffResult>`, 200, 'text/xml');
+      return next?.delay ? new Promise(resolve => setTimeout(() => resolve(answer), next.delay)) : answer;
     }
     const way = /^way\/(\d+)\/full\.json$/.exec(path);
     if (way && way[1] in osm.ways) return osm.ways[way[1]] ? reply(JSON.stringify(osm.ways[way[1]]), 200, 'application/json') : reply('Unavailable', 503);
@@ -1218,6 +1235,7 @@ try {
   check('land.html passes the code back, which is exchanged for a token with the verifier, and the Save dialog opens', saveOpened && tokenForm.get('code') === 'c0de'
     && tokenForm.get('client_id') === 'test-client' && (tokenForm.get('code_verifier') ?? '').length > 40 && await sp.evaluate(() => localStorage.getItem('potlatch4.token.live')) === 'tok', tokenCall?.body);
   if (!land.isClosed()) await land.close();
+  check('Log out is enabled as soon as the login is stored', await sp.$eval('#logout', el => !el.disabled));
   osm.uploads.push({ status: 409, body: `Version mismatch: Provided 1, server had: 2 of Way ${residential}` });
   osm.ways[residential] = { elements: [...await sp.evaluate(w => { const way = window.p4.graph.ways.get(w); return way.nodes.map(n => ({ type: 'node', id: n.id, lat: n.lat, lon: n.lon, version: n.version })); }, residential),
     { type: 'way', id: residential, version: 9, nodes: await sp.evaluate(w => window.p4.graph.ways.get(w).nodes.map(n => n.id), residential), tags: { highway: 'residential', name: 'From the server' } }] };
@@ -1245,6 +1263,17 @@ try {
   await waitFor(async () => (await sStatus()) === 'Changes successfully saved' && calls('changeset/101/upload').length === 3);
   check('the next save goes straight into the open changeset', calls('changeset/create').length === 1 && calls('changeset/101/upload').at(-1).body.includes(`<way id="${residential}" version="9" changeset="101">`),
     JSON.stringify({ creates: calls('changeset/create').length, uploads: calls('changeset/101/upload').map(c => c.body), status: await sStatus(), dialogs: await dialogText() }));
+  await tagWay(residential, 'surface', 'compacted');
+  osm.uploads.push({ delay: 1500 });
+  await sKey('s');
+  const viewable = await waitFor(() => sp.evaluate(() => [...document.querySelectorAll('dialog[open] button')].some(b => b.textContent === 'View data' && !b.hidden)));
+  await clickDialog('View data');
+  const uploading = await sp.evaluate(() => [...document.querySelectorAll('dialog[open] button')].some(b => b.textContent === 'Cancel'));
+  await waitFor(() => sp.evaluate(() => [...document.querySelectorAll('dialog[open] button')].some(b => b.textContent === 'Close')));
+  const shown = await sp.evaluate(() => document.querySelector('dialog[open] .sd-data')?.value ?? '');
+  check('View data shows the osmChange while it is uploading, and the dialog stays open with it after the save, as in Potlatch 3', viewable && uploading
+    && calls('changeset/101/upload').length === 4 && shown.includes(`<tag k="surface" v="compacted"/>`) && (await sStatus()) === 'Changes successfully saved', shown.slice(0, 200));
+  await clickDialog('Close');
   await sKey('c');
   await waitFor(async () => (await sStatus()) === 'Changeset closed');
   check('C closes the changeset', calls('changeset/101/close').length === 1);
@@ -1252,12 +1281,15 @@ try {
   await sKey('s');
   await waitFor(async () => (await dialogText()).includes('Save Changes'));
   check('the S that opens the Save dialog is not typed into the comment', await sp.$eval('dialog .sd-comment', el => el.value === '' && document.activeElement === el));
-  osm.uploads.push({ status: 400, body: `Element way/${residential} has duplicate tags with key name` });
+  osm.uploads.push({ status: 400, body: `Way ${residential} has duplicate tags with key name at line 1, column 80` });
+  await sp.type('dialog .sd-comment', 'Second changeset');
   await clickDialog('Save >');
   await waitFor(async () => (await dialogText()).includes('problem with your changes'));
   await clickDialog('OK');
   check('a problem in the edit shows the object, and the dialog says the upload failed', await sp.evaluate(w => window.p4.controller.state.selection[0]?.id === w, residential)
     && (await dialogText()).includes('Failure when uploading data'));
+  await clickDialog('View data');
+  check('View data then shows the osmChange that failed', (await sp.evaluate(() => document.querySelector('dialog[open] .sd-data')?.value ?? '')).includes(`<way id="${residential}"`));
   await clickDialog('Close');
   osm.uploads.push({ status: 409, body: `Version mismatch: Provided 9, server had: 10 of Way ${residential}` });
   osm.ways[residential] = null;
@@ -1278,6 +1310,9 @@ try {
   await waitFor(async () => (await dialogText()).includes('A server error occurred'));
   await clickDialog('Yes');
   await waitFor(async () => (await dialogText()).includes('no longer valid'));
+  await clickDialog('Yes');
+  await waitFor(async () => (await dialogText()).includes('Please enter a description'));
+  check('Yes to a closed changeset opens the Save dialog again, with the comment of the closed changeset', await sp.$eval('dialog .sd-comment', el => el.value) === 'Second changeset', await dialogText());
   await sp.evaluate(() => {
     const status = document.getElementById('status');
     const observer = new MutationObserver(() => {
@@ -1288,9 +1323,10 @@ try {
     });
     observer.observe(status, { childList: true, characterData: true, subtree: true });
   });
-  await clickDialog('Yes');
+  await clickDialog('Save >');
   await waitFor(async () => (await sStatus()) === 'Changes successfully saved');
-  check('Yes retries after a server error, and a closed changeset is replaced by a new one', calls('changeset/create').length === 3 && calls('changeset/103/upload').length === 1);
+  check('Yes retries after a server error, and Save opens a new changeset for the closed one, with its comment', calls('changeset/create').length === 3 && calls('changeset/103/upload').length === 1
+    && calls('changeset/create')[2].body.includes('<tag k="comment" v="Second changeset"/>'), calls('changeset/create')[2]?.body);
   const asked = await waitFor(async () => (await dialogText()).includes('a long way away'));
   check('S as soon as a save ends starts the next save, here with an edit far from the open changeset', asked, await dialogText());
   await sp.click('dialog .sd-remember input');
@@ -1322,6 +1358,30 @@ try {
   check('the dev server shows on the toolbar', badgeText === 'OpenStreetMap dev server' && await sp.$eval('#server', el => el.value) === 'dev', JSON.stringify([badgeText, ...devHosts]));
   await sp.evaluate(() => localStorage.clear());
   await sp.close();
+
+  const { p: hp } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
+  await hp.evaluate(w => { location.hash = `#background=Bing&id=w${w}&map=17/31.7780/35.2170`; }, residential);
+  await hp.waitForFunction(w => window.p4.controller.state.selection[0]?.id === w, {}, residential).catch(() => {});
+  const followed = await hp.evaluate(() => ({ center: window.p4.view.map.getCenter().toArray().map(v => v.toFixed(4)), zoom: window.p4.view.zoom, bg: document.getElementById('background').value, sel: window.p4.controller.state.selection.map(e => e.id) }));
+  check('a change to the address after loading moves the map, switches the background and selects the object, as in iD', followed.center.join() === '35.2170,31.7780'
+    && followed.zoom === 17 && followed.bg === 'bing' && followed.sel.join() === String(residential), JSON.stringify(followed));
+  await hp.close();
+  /** The message in the map area of a page opened after `init` runs in it. */
+  const startupMessage = async init => {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(init);
+    await page.goto('http://localhost:1422/?bg=none');
+    const text = await page.waitForSelector('#map .map-message', { timeout: 10000 }).then(el => el.evaluate(e => e.textContent)).catch(() => '');
+    await page.close();
+    return text;
+  };
+  const noStorage = await startupMessage(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } }));
+  check('with site storage blocked, the map area says that Potlatch 4 needs it', noStorage.startsWith('Potlatch 4 needs to store its settings'), noStorage);
+  const noWebGL = await startupMessage(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...rest) { return type === 'webgl2' ? null : getContext.call(this, type, ...rest); };
+  });
+  check('without WebGL 2, the map area says that Potlatch 4 needs it', noWebGL === "Potlatch 4 needs WebGL 2, which this browser doesn't support or has turned off.", noWebGL);
 } finally {
   await browser.close();
   await server.close();

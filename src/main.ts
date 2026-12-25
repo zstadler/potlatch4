@@ -41,15 +41,13 @@ const SERVER_STORE = 'potlatch4.server';
 const params = new URLSearchParams(location.search);
 const hashParams = new URLSearchParams(location.hash.slice(1));
 /** iD and openstreetmap.org keep the view in the address as #map=zoom/lat/lon. */
-const hashView = /^([\d.]+)\/(-?[\d.]+)\/(-?[\d.]+)$/.exec(hashParams.get('map') ?? '');
+const MAP_HASH = /^([\d.]+)\/(-?[\d.]+)\/(-?[\d.]+)$/;
+const hashView = MAP_HASH.exec(hashParams.get('map') ?? '');
 /**
  * Objects to download, show and select: iD's id=r123,w456 (or id=relation/123, as openstreetmap.org passes it to
  * iD), or openstreetmap.org's node=, way= or relation=.
  */
-const targets: { type: 'node' | 'way' | 'relation'; id: number }[] = (hashParams.get('id') ?? params.get('id') ?? '').split(',').flatMap(s => {
-  const m = /^([nwr])(\d+)$/.exec(s) ?? /^(node|way|relation)\/(\d+)$/.exec(s);
-  return m ? [{ type: TYPES[m[1][0] as 'n'], id: Number(m[2]) }] : [];
-});
+const targets = parseIds(hashParams.get('id') ?? params.get('id') ?? '');
 for (const type of ['node', 'way', 'relation'] as const) if (params.has(type)) targets.push({ type, id: Number(params.get(type)) });
 const statusEl = document.getElementById('status')!;
 const sidebar = document.getElementById('sidebar')!;
@@ -57,6 +55,11 @@ const bgSelect = document.getElementById('background') as HTMLSelectElement;
 const styleSelect = document.getElementById('stylesheet') as HTMLSelectElement;
 const dimBox = document.getElementById('dim') as HTMLInputElement;
 
+const problem = unsupported();
+if (problem) {
+  document.getElementById('map')!.append(Object.assign(document.createElement('p'), { className: 'map-message', textContent: problem }));
+  throw new Error(problem);
+}
 const server = SERVERS.find(s => s.id === localStorage.getItem(SERVER_STORE)) ?? SERVERS[0];
 const graph = new Graph();
 const uploader = new Uploader(server, graph);
@@ -79,6 +82,25 @@ let styleError = '';
 let lastStatus = '';
 /** Relations downloaded whole, so that they are not fetched again. */
 const completed = new Set<number>();
+
+/** The objects in iD's id=r123,w456, or id=relation/123 as openstreetmap.org passes it to iD. */
+function parseIds(value: string): { type: 'node' | 'way' | 'relation'; id: number }[] {
+  return value.split(',').flatMap(s => {
+    const m = /^([nwr])(\d+)$/.exec(s) ?? /^(node|way|relation)\/(\d+)$/.exec(s);
+    return m ? [{ type: TYPES[m[1][0] as 'n'], id: Number(m[2]) }] : [];
+  });
+}
+
+/** Why Potlatch 4 can't run in this browser, or null when it can. */
+function unsupported(): string | null {
+  try {
+    localStorage.getItem(SERVER_STORE);
+  } catch {
+    return 'Potlatch 4 needs to store its settings, but this browser blocks site storage here. Allow cookies and site data for this site, then reload.';
+  }
+  if (!document.createElement('canvas').getContext('webgl2')) return "Potlatch 4 needs WebGL 2, which this browser doesn't support or has turned off.";
+  return null;
+}
 
 /** Show a status message, after any stylesheet error so that it stays visible. */
 function status(text: string): void {
@@ -352,10 +374,8 @@ controller.onAlert = status;
 const saveManager = new SaveManager({
   server: () => server,
   uploader: () => uploader,
-  status: text => {
-    status(text);
-    logoutButton.disabled = !storedToken(server);
-  },
+  status,
+  loginChanged: () => { logoutButton.disabled = !storedToken(server); },
   beforeSave: () => controller.setState(new NoSelection()),
   changed: () => {
     renderer.invalidate();
@@ -427,11 +447,8 @@ const ready = (async () => {
     await Promise.all(targets.map(t => loadEntity(t.type, t.id)));
     const entities = targets.flatMap(t => graph.entity(t.type, t.id) ?? []);
     const entity = entities[0];
-    const nodes = entities.flatMap(entityNodes);
-    if (!hashView && nodes.length > 0) {
-      const lons = nodes.map(n => n.lon);
-      const lats = nodes.map(n => n.lat);
-      view.map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 20, maxZoom: 20 - ZOOM_OFFSET, duration: 0 });
+    if (!hashView && entities.flatMap(entityNodes).length > 0) {
+      fitTo(entities);
     } else {
       await loadData();
     }
@@ -452,6 +469,30 @@ const ready = (async () => {
     controller.select(entity ? [entity] : []);
   }
 })();
+
+/** Zoom to objects with a 20 px margin, as iD does. */
+function fitTo(entities: Entity[]): void {
+  const nodes = entities.flatMap(entityNodes);
+  const lons = nodes.map(n => n.lon);
+  const lats = nodes.map(n => n.lat);
+  view.map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 20, maxZoom: 20 - ZOOM_OFFSET, duration: 0 });
+}
+
+/** Follow changes made to the address after loading, as iD does: the view, the background and the selection. */
+window.addEventListener('hashchange', async () => {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const map = MAP_HASH.exec(hash.get('map') ?? '');
+  if (map) view.map.jumpTo({ center: [Number(map[3]), Number(map[2])], zoom: Number(map[1]) - ZOOM_OFFSET });
+  const bg = hash.get('background');
+  const wanted = bg ? backgrounds.find(b => b.id === (INDEX_IDS[bg] ?? bg)) : undefined;
+  if (wanted && wanted !== background) setBackground(wanted);
+  const wantedIds = parseIds(hash.get('id') ?? '');
+  await Promise.all(wantedIds.filter(t => !graph.entity(t.type, t.id)).map(t => loadEntity(t.type, t.id)));
+  const entities = wantedIds.flatMap(t => graph.entity(t.type, t.id) ?? []);
+  if (!map && entities.flatMap(entityNodes).length > 0) fitTo(entities);
+  const key = (list: Entity[]) => list.map(e => `${e.type}${e.id}`).join();
+  if (key(entities) !== key(controller.state.selection)) controller.select(entities);
+});
 
 /** Test hook: resolves when the stylesheet and data are loaded and the map is idle. */
 (window as unknown as { p4: unknown }).p4 = {
