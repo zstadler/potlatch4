@@ -107,6 +107,10 @@ export class MapView {
       this.mouse('down', e, hit);
     }, true);
     window.addEventListener('mousemove', e => {
+      if (this.press && (e.buttons & 1) === 0) {
+        this.release(e);
+        return;
+      }
       const p = this.point(e);
       if (this.press && (Math.abs(p.x - this.press.x) > CLICK_TOLERANCE || Math.abs(p.y - this.press.y) > CLICK_TOLERANCE)) this.press.moved = true;
       if (this.press?.onMap && this.press.moved) return;
@@ -114,14 +118,21 @@ export class MapView {
       this.mouse('move', e, this.renderer.hitTest(p.x, p.y));
     });
     window.addEventListener('mouseup', e => {
-      if (e.button !== 0 || !this.press) return;
-      const press = this.press;
-      this.press = null;
-      this.map.dragPan.enable();
-      if (press.onMap && press.moved) return;
-      const p = this.point(e);
-      this.mouse('up', e, this.renderer.hitTest(p.x, p.y));
+      if (e.button === 0 && this.press) this.release(e);
     });
+  }
+
+  /**
+   * End a press where the button was released, or where the mouse first moved with no button pressed, as when the
+   * window lost focus before the release.
+   */
+  private release(e: MouseEvent): void {
+    const press = this.press!;
+    this.press = null;
+    this.map.dragPan.enable();
+    if (press.onMap && press.moved) return;
+    const p = this.point(e);
+    this.mouse('up', e, this.renderer.hitTest(p.x, p.y));
   }
 
   /** Map pixels of a mouse event. */

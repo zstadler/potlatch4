@@ -487,6 +487,21 @@ try {
   await frame();
   const escaped = await p.evaluate(n => ({ modified: window.p4.graph.nodes.get(n).modified, undo: window.p4.undo.canUndo() }), n1);
   check('Esc while dragging a node puts it back, unmodified and with nothing to undo', JSON.stringify(await pos(n1)) === JSON.stringify(p1) && !escaped.modified && !escaped.undo, JSON.stringify(escaped));
+  await selectWay(way);
+  await hover(s1);
+  await p.mouse.down();
+  for (let i = 1; i <= 5; i++) await p.mouse.move(box.x + s1.x + i * 8, box.y + s1.y + i * 4);
+  await frame();
+  await p.evaluate(([x, y]) => {
+    window.dispatchEvent(new Event('blur'));
+    for (let i = 1; i <= 5; i++) document.body.dispatchEvent(new MouseEvent('mousemove', { clientX: x + i * 20, clientY: y + i * 10, buttons: 0, bubbles: true }));
+  }, [box.x + s1.x + 40, box.y + s1.y + 20]);
+  await frame();
+  const lost = await p.evaluate(() => ({ state: window.p4.controller.state.constructor.name, press: !!window.p4.view.press }));
+  const lostAt = await p.evaluate(([x, y, n]) => window.p4.renderer.hitTest(x, y)?.id === n, [s1.x + 40, s1.y + 20, n1]);
+  check('when the release is lost, as after the window loses focus, the first move with no button pressed ends the drag, with the node where it was dragged to', lost.state === 'SelectedWayNode' && !lost.press && lostAt, JSON.stringify({ lost, lostAt }));
+  await p.mouse.up();
+  await key('z');
 
   await p.evaluate(() => window.p4.controller.select([]));
   await frame();
