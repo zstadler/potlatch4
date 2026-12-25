@@ -213,7 +213,7 @@ export class SaveManager {
         const error = classifyError(e, up.graph);
         if (!await this.question(error)) return null;
         if (error.kind === 'conflict' || error.kind === 'inuse') {
-          await this.host.revert(error.entity!);
+          if (!await this.download(error.entity!)) return null;
           this.host.changed();
         } else if (error.kind === 'deleted') {
           if (!error.entity!.deleted) {
@@ -228,6 +228,19 @@ export class SaveManager {
           await up.createChangeset(token, tags);
           status(`Saving to changeset ${up.changeset!.id}`);
         }
+      }
+    }
+  }
+
+  /** Replace an object with the server's version, offering to retry while that fails; false when given up. */
+  private async download(entity: Entity): Promise<boolean> {
+    for (;;) {
+      try {
+        await this.host.revert(entity);
+        return true;
+      } catch (e) {
+        const message = `Couldn't download the current version from ${this.host.server().name}. There may be a problem with its servers. Please wait a few minutes before you retry. (The server said: ${(e as Error).message})`;
+        if ((await ask('Error', message, ['Cancel', 'Retry'])).answer !== 'Retry') return false;
       }
     }
   }

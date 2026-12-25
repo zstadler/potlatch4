@@ -1172,7 +1172,7 @@ try {
       return reply(`<diffResult>${results.join('')}</diffResult>`, 200, 'text/xml');
     }
     const way = /^way\/(\d+)\/full\.json$/.exec(path);
-    if (way && osm.ways[way[1]]) return reply(JSON.stringify(osm.ways[way[1]]), 200, 'application/json');
+    if (way && way[1] in osm.ways) return osm.ways[way[1]] ? reply(JSON.stringify(osm.ways[way[1]]), 200, 'application/json') : reply('Unavailable', 503);
     return undefined;
   };
   const { p: sp } = await open('?bg=none&zoom=18&lat=31.7770&lon=35.2165', saveApi);
@@ -1186,7 +1186,7 @@ try {
   const calls = path => osm.calls.filter(c => c.path.endsWith(path));
   const dialogText = () => sp.evaluate(() => [...document.querySelectorAll('dialog[open]')].map(d => d.textContent).join(' | '));
   const clickDialog = async label => {
-    await (await sp.evaluateHandle(l => [...document.querySelectorAll('dialog[open] button')].find(b => b.textContent === l), label)).asElement().click();
+    await (await sp.evaluateHandle(l => [...document.querySelectorAll('dialog[open] button')].findLast(b => b.textContent === l), label)).asElement().click();
     await sTick();
   };
   const waitFor = async (test, ms = 10000) => {
@@ -1258,6 +1258,20 @@ try {
   await clickDialog('OK');
   check('a problem in the edit shows the object, and the dialog says the upload failed', await sp.evaluate(w => window.p4.controller.state.selection[0]?.id === w, residential)
     && (await dialogText()).includes('Failure when uploading data'));
+  await clickDialog('Close');
+  osm.uploads.push({ status: 409, body: `Version mismatch: Provided 9, server had: 10 of Way ${residential}` });
+  osm.ways[residential] = null;
+  const downloads = calls(`way/${residential}/full.json`).length;
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('changed by another mapper'));
+  await clickDialog('Yes');
+  await waitFor(async () => (await dialogText()).includes('Please wait a few minutes before you retry'));
+  await clickDialog('Retry');
+  const retryAsked = await waitFor(async () => calls(`way/${residential}/full.json`).length === downloads + 2 && (await dialogText()).includes('Please wait a few minutes before you retry'));
+  check('when downloading the other mapper\'s version fails, a possible server problem is explained with a Retry button, which tries again', retryAsked
+    && (await dialogText()).includes("Couldn't download the current version from OpenStreetMap. There may be a problem with its servers.") && (await dialogText()).includes('OSM API 503: Unavailable'), await dialogText());
+  await clickDialog('Cancel');
+  check('Cancel ends the save as failed', (await dialogText()).includes('Failure when uploading data'), await dialogText());
   await clickDialog('Close');
   osm.uploads.push({ status: 500, body: 'Internal error' }, { status: 409, body: 'The changeset 102 was closed at 2026-12-24 10:00:00 UTC' });
   await sKey('s');
