@@ -57,7 +57,7 @@ const dimBox = document.getElementById('dim') as HTMLInputElement;
 
 const problem = unsupported();
 if (problem) {
-  document.getElementById('map')!.append(Object.assign(document.createElement('p'), { className: 'map-message', textContent: problem }));
+  document.body.replaceChildren(Object.assign(document.createElement('p'), { className: 'startup-message', textContent: problem }));
   throw new Error(problem);
 }
 const server = SERVERS.find(s => s.id === localStorage.getItem(SERVER_STORE)) ?? SERVERS[0];

@@ -1366,22 +1366,22 @@ try {
   check('a change to the address after loading moves the map, switches the background and selects the object, as in iD', followed.center.join() === '35.2170,31.7780'
     && followed.zoom === 17 && followed.bg === 'bing' && followed.sel.join() === String(residential), JSON.stringify(followed));
   await hp.close();
-  /** The message in the map area of a page opened after `init` runs in it. */
+  /** The whole text of a page opened after `init` runs in it. */
   const startupMessage = async init => {
     const page = await browser.newPage();
     await page.evaluateOnNewDocument(init);
     await page.goto('http://localhost:1422/?bg=none');
-    const text = await page.waitForSelector('#map .map-message', { timeout: 10000 }).then(el => el.evaluate(e => e.textContent)).catch(() => '');
+    const text = await page.waitForSelector('.startup-message', { timeout: 10000 }).then(() => page.evaluate(() => document.body.innerText.trim())).catch(() => '');
     await page.close();
     return text;
   };
   const noStorage = await startupMessage(() => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } }));
-  check('with site storage blocked, the map area says that Potlatch 4 needs it', noStorage.startsWith('Potlatch 4 needs to store its settings'), noStorage);
+  check('with site storage blocked, the page shows only a message that Potlatch 4 needs it', noStorage === 'Potlatch 4 needs to store its settings, but this browser blocks site storage here. Allow cookies and site data for this site, then reload.', noStorage);
   const noWebGL = await startupMessage(() => {
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type, ...rest) { return type === 'webgl2' ? null : getContext.call(this, type, ...rest); };
   });
-  check('without WebGL 2, the map area says that Potlatch 4 needs it', noWebGL === "Potlatch 4 needs WebGL 2, which this browser doesn't support or has turned off.", noWebGL);
+  check('without WebGL 2, the page shows only a message that Potlatch 4 needs it', noWebGL === "Potlatch 4 needs WebGL 2, which this browser doesn't support or has turned off.", noWebGL);
 } finally {
   await browser.close();
   await server.close();
