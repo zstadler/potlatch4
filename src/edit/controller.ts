@@ -33,6 +33,9 @@ export interface EditorMap {
   redrawDrag(): void;
 }
 
+/** Pixels from the last node drawn within which a click counts as a click on it. */
+const DOUBLE_CLICK_TOLERANCE = 3;
+
 /** Ctrl+click on a Mac is a right click, so Cmd does there what Ctrl does elsewhere. */
 function ctrl(e: { ctrlKey: boolean; metaKey?: boolean }): boolean {
   return e.ctrlKey || !!e.metaKey;
@@ -1045,6 +1048,12 @@ export class DrawWay extends SelectedWay {
     if (way.deleted) return new NoSelection();
     const focus = focusOf(entity);
     if (event.type === 'up') {
+      const last = this.lastClick;
+      if (entity === null && last instanceof Node && Date.now() - this.lastClickTime < 1000) {
+        // A second click can come before the node of the first is drawn, and so before it can be hit.
+        const p = c.map.toPoint(last.lat, last.lon);
+        if (Math.hypot(p.x - event.x, p.y - event.y) <= DOUBLE_CLICK_TOLERANCE) entity = last;
+      }
       if (entity === null) {
         this.lastClick = this.createAndAddNode(event.lat, event.lon, this.addAction);
       } else if (entity instanceof Node) {

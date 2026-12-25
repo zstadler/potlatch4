@@ -14,15 +14,15 @@ const ENTITIES = {
 
 /**
  * Serve recorded OSM API data to `page`, and return the list of API paths it requested. `handle` may answer a request
- * first, by returning a response for puppeteer's `request.respond`.
+ * first, by returning a response for puppeteer's `request.respond`, or a promise of one.
  */
 export async function mockApi(page, handle = () => undefined) {
   const requests = [];
   await page.setRequestInterception(true);
-  page.on('request', request => {
+  page.on('request', async request => {
     const url = new URL(request.url());
     if (url.hostname === 'localhost' || !url.protocol.startsWith('http')) return request.continue();
-    const answer = handle(request, url);
+    const answer = await handle(request, url);
     if (answer) return request.respond(answer);
     if (url.hostname === 'osmlab.github.io') {
       return request.respond({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: fixture('imagery-index') });

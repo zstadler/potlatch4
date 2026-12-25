@@ -80,8 +80,9 @@ export class MapView {
         this.redraw();
       }
     });
-    this.map.getCanvasContainer().addEventListener('keydown', e => {
-      if (e.ctrlKey || e.altKey || e.metaKey) return;
+    document.addEventListener('keydown', e => {
+      if (e.ctrlKey || e.altKey || e.metaKey || document.querySelector('dialog[open]')) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
       const dir = HALF_PAN[e.key];
       if (dir) {
         e.preventDefault();
