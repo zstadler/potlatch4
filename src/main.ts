@@ -2,11 +2,14 @@ import { EditController, NoSelection } from './edit/controller';
 import { apiKeyName, availableBackgrounds, BACKGROUNDS, defaultApiKey, INDEX_IDS, INDEX_URL, parseIndex, setApiKey, storedApiKey, type Background } from './map/backgrounds';
 import { MapView, ZOOM_OFFSET } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
-import { fetchEntity, fetchMap, type BBox } from './osm/api';
+import { fetchEntity, fetchMap, SERVERS, type BBox } from './osm/api';
+import { logout, storedToken } from './osm/auth';
 import { UndoStack } from './osm/actions';
 import { Box, FetchSet } from './osm/fetchset';
 import { Entity, Graph, Node, Relation, Way } from './osm/model';
+import { Uploader } from './osm/save';
 import { Renderer } from './render/renderer';
+import { AFAR_STORE, SaveManager } from './ui/savedialog';
 import { TagViewer } from './ui/tagviewer';
 
 /** Stylesheets from Potlatch 3's stylesheets.xml that style the main data layer. */
@@ -33,6 +36,8 @@ const MAX_RELATION_MEMBERS = 500;
 const TYPES = { n: 'node', w: 'way', r: 'relation' } as const;
 /** Where the last background chosen from the menu is kept, as Potlatch 3 keeps background_name. */
 const BACKGROUND_STORE = 'potlatch4.background';
+/** Where the map data server chosen in Options is kept, as Potlatch 3 keeps api. */
+const SERVER_STORE = 'potlatch4.server';
 const params = new URLSearchParams(location.search);
 const hashParams = new URLSearchParams(location.hash.slice(1));
 /** iD and openstreetmap.org keep the view in the address as #map=zoom/lat/lon. */
@@ -52,7 +57,9 @@ const bgSelect = document.getElementById('background') as HTMLSelectElement;
 const styleSelect = document.getElementById('stylesheet') as HTMLSelectElement;
 const dimBox = document.getElementById('dim') as HTMLInputElement;
 
+const server = SERVERS.find(s => s.id === localStorage.getItem(SERVER_STORE)) ?? SERVERS[0];
 const graph = new Graph();
+const uploader = new Uploader(server, graph);
 const renderer = new Renderer(graph);
 const undo = new UndoStack();
 const bgParam = hashParams.get('background') ?? params.get('background') ?? params.get('bg') ?? '';
@@ -177,7 +184,7 @@ async function loadEntity(type: 'node' | 'way' | 'relation', id: number): Promis
   pending++;
   dataStatus();
   try {
-    graph.loadJSON(await fetchEntity(type, id));
+    graph.loadJSON(await fetchEntity(type, id, server.api));
     renderer.invalidate();
     view.redraw();
   } catch (e) {
@@ -227,7 +234,7 @@ async function loadBox(box: Box): Promise<void> {
   pending++;
   dataStatus();
   try {
-    graph.loadJSON(await fetchMap(bbox));
+    graph.loadJSON(await fetchMap(bbox, server.api));
     fetchSet.add(Box.fromBbox(bbox.west, bbox.south, bbox.east, bbox.north));
     renderer.invalidate();
     view.redraw();
@@ -290,6 +297,31 @@ for (const [inputId, keyName] of [['mapbox-key', 'mapbox_apikey'], ['thunderfore
     listBackgrounds();
   };
 }
+const serverSelect = document.getElementById('server') as HTMLSelectElement;
+serverSelect.replaceChildren(...SERVERS.map(s => new Option(s.name, s.id)));
+serverSelect.value = server.id;
+serverSelect.onchange = () => {
+  if (uploader.hasChanges() && !confirm('Changing the map data server discards your unsaved changes. Continue?')) {
+    serverSelect.value = server.id;
+    return;
+  }
+  localStorage.setItem(SERVER_STORE, serverSelect.value);
+  location.reload();
+};
+const serverBadge = document.getElementById('server-badge')!;
+serverBadge.textContent = server.name;
+serverBadge.hidden = server === SERVERS[0];
+const logoutButton = document.getElementById('logout') as HTMLButtonElement;
+logoutButton.disabled = !storedToken(server);
+logoutButton.onclick = () => {
+  logout(server);
+  logoutButton.disabled = true;
+  status('Logged out');
+};
+document.getElementById('forget-answers')!.onclick = () => {
+  localStorage.removeItem(AFAR_STORE);
+  status('Remembered answers forgotten');
+};
 for (const s of STYLESHEETS) styleSelect.add(new Option(s.name, s.url, false, s.name === (params.get('style') ?? 'Potlatch')));
 styleSelect.onchange = () => loadStylesheet(styleSelect.value);
 dimBox.checked = params.get('dim') === '1';
@@ -317,6 +349,26 @@ controller.onSelectionChange = sel => {
   updateHash();
 };
 controller.onAlert = status;
+const saveManager = new SaveManager({
+  server: () => server,
+  uploader: () => uploader,
+  status: text => {
+    status(text);
+    logoutButton.disabled = !storedToken(server);
+  },
+  beforeSave: () => controller.setState(new NoSelection()),
+  changed: () => {
+    renderer.invalidate();
+    undo.breakUndo();
+  },
+  select: entity => {
+    const nodes = entityNodes(entity);
+    if (nodes.length > 0) view.map.panTo([nodes[0].lon, nodes[0].lat]);
+    controller.select([entity]);
+  },
+  revert: async entity => graph.revertJSON(entity, await fetchEntity(entity.type, entity.id, server.api))
+});
+document.getElementById('save')!.onclick = () => saveManager.save();
 controller.sourceTag = () => (background.id === 'none' ? null : Object.keys(INDEX_IDS).find(k => INDEX_IDS[k] === background.id) ?? background.id);
 document.getElementById('divider')!.onpointerdown = e => {
   const divider = e.currentTarget as HTMLElement;
@@ -344,6 +396,12 @@ document.addEventListener('keydown', e => {
     return;
   } else if (e.keyCode === 68) {
     view.toggleDataDimming();
+  } else if (e.keyCode === 83) {
+    e.preventDefault();
+    saveManager.save();
+  } else if (e.keyCode === 67) {
+    e.preventDefault();
+    saveManager.closeChangeset();
   } else if (e.keyCode === 84) {
     tagViewer.togglePanel();
   } else if (e.code === 'Equal' || e.code === 'NumpadAdd') {
@@ -397,7 +455,7 @@ const ready = (async () => {
 
 /** Test hook: resolves when the stylesheet and data are loaded and the map is idle. */
 (window as unknown as { p4: unknown }).p4 = {
-  view, graph, renderer, undo, controller, tagViewer,
+  view, graph, renderer, undo, controller, tagViewer, uploader, saveManager,
   ready: () => ready.then(() => new Promise<void>(resolve => {
     const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && view.drawn ? resolve() : setTimeout(check, 100));
     check();

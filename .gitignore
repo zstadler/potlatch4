@@ -3,3 +3,4 @@ dist/
 screenshots/
 src-tauri/target/
 src-tauri/gen/
+*.local

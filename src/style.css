@@ -52,6 +52,19 @@ body { display: flex; flex-direction: column; }
 #options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }
 #options-panel label { display: flex; flex-direction: column; margin-bottom: 6px; }
 #options-panel p { margin: 0; }
+#server-badge { background: #e8890c; color: #fff; padding: 1px 6px; border-radius: 3px; }
+.sd-dialog { width: 380px; }
+.sd-panes { height: 250px; display: flex; flex-direction: column; }
+.sd-pane { flex: 1; display: flex; flex-direction: column; padding: 6px; overflow: auto; }
+.sd-pane p { margin: 0 0 6px; }
+.sd-warning { color: #a00; }
+.sd-comment { flex: 1; font: inherit; resize: none; }
+.sd-data { flex: 1; margin: 6px; font: 11px monospace; resize: none; }
+.sd-fail { color: #c00; font-weight: bold; }
+.sd-tags th:last-child, .sd-tags td:last-child { width: auto; }
+.sd-dialog .tv-bar b { margin-left: 8px; }
+.sd-question { margin: 10px; }
+.sd-remember { display: block; margin: 0 10px 6px; }
 @font-face { font-family: 'DejaVu'; src: url('/fonts/DejaVuSans.ttf'); font-weight: normal; font-style: normal; }
 @font-face { font-family: 'DejaVu'; src: url('/fonts/DejaVuSans-Bold.ttf'); font-weight: bold; font-style: normal; }
 @font-face { font-family: 'DejaVu'; src: url('/fonts/DejaVuSans-Oblique.ttf'); font-weight: normal; font-style: italic; }

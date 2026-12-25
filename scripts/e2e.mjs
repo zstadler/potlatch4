@@ -10,6 +10,8 @@ import puppeteer from 'puppeteer-core';
 import { createServer } from 'vite';
 import { mockApi } from './mock-api.mjs';
 
+process.env.VITE_OSM_CLIENT_ID = 'test-client';
+process.env.VITE_OSM_DEV_CLIENT_ID = 'test-dev-client';
 const server = await createServer({ server: { port: 1422, strictPort: true }, logLevel: 'warn' });
 await server.listen();
 const browser = await puppeteer.launch({
@@ -134,10 +136,10 @@ try {
   check('Shift+Z redoes it', !!redone && redone.deleted && !redone.hit, JSON.stringify(redone));
 
   /** Open `query` with recorded API data and wait until downloads have finished. */
-  const open = async query => {
+  const open = async (query, handle) => {
     const p = await browser.newPage();
     await p.setViewport({ width: 1280, height: 800 });
-    const requests = await mockApi(p);
+    const requests = await mockApi(p, handle);
     await p.goto(`http://localhost:1422/${query}`);
     await p.waitForFunction(() => window.p4);
     await p.evaluate(() => window.p4.ready());
@@ -474,7 +476,7 @@ try {
   await p.mouse.up();
   await frame();
   const afterDrag = await p.evaluate(() => ({ dragged: window.p4.renderer.dragged.size, draws: window.draws.splice(0) }));
-  check('while a node is dragged, only its ways are redrawn, on their own layer', during.way && during.node && during.draws.filter(d => d === 'main').length === 1 && during.draws.filter(d => d === 'drag').length >= 4, JSON.stringify(during));
+  check('while a node is dragged, only its ways are redrawn, on their own layer', during.way && during.node && during.draws.includes('main') && !during.draws.slice(during.draws.indexOf('drag')).includes('main') && during.draws.filter(d => d === 'drag').length >= 4, JSON.stringify(during));
   check('after the drag they are drawn with the rest again', afterDrag.dragged === 0 && afterDrag.draws.includes('main'), JSON.stringify(afterDrag));
   await key('z');
   await hover(s1);
@@ -485,6 +487,21 @@ try {
   await frame();
   const escaped = await p.evaluate(n => ({ modified: window.p4.graph.nodes.get(n).modified, undo: window.p4.undo.canUndo() }), n1);
   check('Esc while dragging a node puts it back, unmodified and with nothing to undo', JSON.stringify(await pos(n1)) === JSON.stringify(p1) && !escaped.modified && !escaped.undo, JSON.stringify(escaped));
+  await selectWay(way);
+  await hover(s1);
+  await p.mouse.down();
+  for (let i = 1; i <= 5; i++) await p.mouse.move(box.x + s1.x + i * 8, box.y + s1.y + i * 4);
+  await frame();
+  await p.evaluate(([x, y]) => {
+    window.dispatchEvent(new Event('blur'));
+    for (let i = 1; i <= 5; i++) document.body.dispatchEvent(new MouseEvent('mousemove', { clientX: x + i * 20, clientY: y + i * 10, buttons: 0, bubbles: true }));
+  }, [box.x + s1.x + 40, box.y + s1.y + 20]);
+  await frame();
+  const lost = await p.evaluate(() => ({ state: window.p4.controller.state.constructor.name, press: !!window.p4.view.press }));
+  const lostAt = await p.evaluate(([x, y, n]) => window.p4.renderer.hitTest(x, y)?.id === n, [s1.x + 40, s1.y + 20, n1]);
+  check('when the release is lost, as after the window loses focus, the first move with no button pressed ends the drag, with the node where it was dragged to', lost.state === 'SelectedWayNode' && !lost.press && lostAt, JSON.stringify({ lost, lostAt }));
+  await p.mouse.up();
+  await key('z');
 
   await p.evaluate(() => window.p4.controller.select([]));
   await frame();
@@ -1130,6 +1147,181 @@ try {
   pairs = await balancedUndoRedo();
   check('after this tag session too, every order of up to three Z and as many Shift+Z changes nothing', pairs.failed.length === 0 && pairs.backAtTop && pairs.tested > 100, JSON.stringify(pairs));
   await p.close();
+
+  /** A mock OSM server for saving: it logs in, opens changesets and answers uploads from `uploads`, then with a diffResult. */
+  const osm = { calls: [], uploads: [], nextChangeset: 101, ways: {} };
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PUT' };
+  const saveApi = (request, url) => {
+    if (request.method() === 'OPTIONS') return { status: 204, headers: cors };
+    const path = url.pathname.replace(/^\/api\/0\.6\//, '');
+    const call = { host: url.hostname, method: request.method(), path, body: request.postData() ?? '', auth: request.headers().authorization ?? '' };
+    const reply = (body, status = 200, contentType = 'text/plain') => {
+      osm.calls.push(call);
+      return { status, contentType, headers: cors, body };
+    };
+    if (path === '/oauth2/token') return reply(JSON.stringify({ access_token: 'tok', token_type: 'Bearer' }), 200, 'application/json');
+    if (path === 'changeset/create') return reply(String(osm.nextChangeset++));
+    if (/^changeset\/\d+\/close$/.test(path)) return reply('');
+    if (/^changeset\/\d+\/upload$/.test(path)) {
+      const next = osm.uploads.shift();
+      if (next) return reply(next.body, next.status);
+      const results = [...call.body.matchAll(/<(node|way|relation) id="(-?\d+)" version="(\d+)"[^>]*?(\/?)>/g)].map(([, type, id, version, root]) => {
+        const deleted = root === '/' && !call.body.includes(`<create><${type} id="${id}"`);
+        return deleted ? `<${type} old_id="${id}"/>` : `<${type} old_id="${id}" new_id="${Number(id) < 0 ? 5000 - Number(id) : id}" new_version="${Number(version) + 1}"/>`;
+      });
+      return reply(`<diffResult>${results.join('')}</diffResult>`, 200, 'text/xml');
+    }
+    const way = /^way\/(\d+)\/full\.json$/.exec(path);
+    if (way && way[1] in osm.ways) return osm.ways[way[1]] ? reply(JSON.stringify(osm.ways[way[1]]), 200, 'application/json') : reply('Unavailable', 503);
+    return undefined;
+  };
+  const { p: sp } = await open('?bg=none&zoom=18&lat=31.7770&lon=35.2165', saveApi);
+  const sTick = () => sp.evaluate(() => new Promise(r => setTimeout(() => requestAnimationFrame(() => r()), 30)));
+  const sKey = async k => {
+    await sp.evaluate(() => document.activeElement?.blur?.());
+    await sp.keyboard.press(k);
+    await sTick();
+  };
+  const sStatus = () => sp.$eval('#status', el => el.textContent);
+  const calls = path => osm.calls.filter(c => c.path.endsWith(path));
+  const dialogText = () => sp.evaluate(() => [...document.querySelectorAll('dialog[open]')].map(d => d.textContent).join(' | '));
+  const clickDialog = async label => {
+    await (await sp.evaluateHandle(l => [...document.querySelectorAll('dialog[open] button')].findLast(b => b.textContent === l), label)).asElement().click();
+    await sTick();
+  };
+  const waitFor = async (test, ms = 10000) => {
+    for (let t = 0; t < ms && !(await test()); t += 50) await new Promise(r => setTimeout(r, 50));
+    return test();
+  };
+  const tagWay = (id, k, v) => sp.evaluate(([id, k, v]) => window.p4.graph.ways.get(id).setTag(k, v, window.p4.undo.addAction), [id, k, v]);
+  const serverOptions = await sp.$$eval('#server option', os => os.map(o => o.textContent));
+  check('Options lists the two map data servers', serverOptions.join() === 'OpenStreetMap,OpenStreetMap dev server' && await sp.$eval('#server-badge', el => el.hidden), JSON.stringify(serverOptions));
+  await sKey('s');
+  check('S with nothing to save says so, as nothing would be uploaded', (await sStatus()) === 'No changes to save' && osm.calls.length === 0);
+  await tagWay(residential, 'surface', 'asphalt');
+  const bench = await sp.evaluate(() => window.p4.graph.createNode({ amenity: 'bench', created_by: 'x' }, 31.777, 35.2165, window.p4.undo.addAction).id);
+  await sp.evaluate(() => {
+    window.open = () => ({ closed: false, close() { this.closed = true; }, location: { set href(url) { window.loginUrl = url; } } });
+  });
+  await sKey('s');
+  await waitFor(async () => !!(await sp.evaluate(() => window.loginUrl)));
+  const authUrl = new URL(await sp.evaluate(() => window.loginUrl));
+  const loginText = await dialogText();
+  check('saving without a login opens the OSM login with PKCE, the client ID and the redirect address', authUrl.origin + authUrl.pathname === 'https://www.openstreetmap.org/oauth2/authorize'
+    && authUrl.searchParams.get('client_id') === 'test-client' && authUrl.searchParams.get('redirect_uri') === 'http://localhost:1422/land.html'
+    && authUrl.searchParams.get('scope') === 'read_prefs write_api' && authUrl.searchParams.get('code_challenge_method') === 'S256' && loginText.includes('Log in to OpenStreetMap'), authUrl.href);
+  const land = await browser.newPage();
+  await land.goto(`http://localhost:1422/land.html?code=c0de&state=${authUrl.searchParams.get('state')}`).catch(() => {});
+  const saveOpened = await waitFor(async () => (await dialogText()).includes('Save Changes'));
+  const tokenCall = calls('/oauth2/token')[0];
+  const tokenForm = new URLSearchParams(tokenCall?.body ?? '');
+  check('land.html passes the code back, which is exchanged for a token with the verifier, and the Save dialog opens', saveOpened && tokenForm.get('code') === 'c0de'
+    && tokenForm.get('client_id') === 'test-client' && (tokenForm.get('code_verifier') ?? '').length > 40 && await sp.evaluate(() => localStorage.getItem('potlatch4.token.live')) === 'tok', tokenCall?.body);
+  if (!land.isClosed()) await land.close();
+  osm.uploads.push({ status: 409, body: `Version mismatch: Provided 1, server had: 2 of Way ${residential}` });
+  osm.ways[residential] = { elements: [...await sp.evaluate(w => { const way = window.p4.graph.ways.get(w); return way.nodes.map(n => ({ type: 'node', id: n.id, lat: n.lat, lon: n.lon, version: n.version })); }, residential),
+    { type: 'way', id: residential, version: 9, nodes: await sp.evaluate(w => window.p4.graph.ways.get(w).nodes.map(n => n.id), residential), tags: { highway: 'residential', name: 'From the server' } }] };
+  await sp.type('dialog .sd-comment', 'Test edit');
+  await sp.keyboard.press('Enter');
+  const conflictAsked = await waitFor(async () => (await dialogText()).includes('changed by another mapper'));
+  const createCall = calls('changeset/create')[0];
+  check('Enter in the comment opens a changeset with the comment and Potlatch 4\'s tags, and a conflict asks to download their version', conflictAsked
+    && createCall?.auth === 'Bearer tok' && createCall.body.includes('<tag k="created_by" v="Potlatch 4"/>') && createCall.body.includes('<tag k="comment" v="Test edit"/>')
+    && /<tag k="version" v="\d+\.\d+\.\d+"\/>/.test(createCall.body), createCall?.body);
+  await clickDialog('Yes');
+  const savedOk = await waitFor(async () => (await sStatus()) === 'Changes successfully saved');
+  const afterSave = await sp.evaluate(([w, n]) => {
+    const { graph, undo } = window.p4;
+    const way = graph.ways.get(w);
+    const node = graph.nodes.get(5000 - n);
+    return { way: [way.version, way.modified, way.tags.name, way.tags.surface], node: node && [node.version, node.modified, JSON.stringify(node.tags)], old: graph.nodes.has(n), undo: undo.canUndo(), dialogs: document.querySelectorAll('dialog[open]').length };
+  }, [residential, bench]);
+  const lastUpload = calls('changeset/101/upload').at(-1);
+  check('Yes reloads the way and retries; the new node gets its id and version, and the undo history is cleared', savedOk && JSON.stringify(afterSave.way) === '[9,false,"From the server",null]'
+    && JSON.stringify(afterSave.node) === '[1,false,"{\\"amenity\\":\\"bench\\"}"]' && !afterSave.old && !afterSave.undo && afterSave.dialogs === 0
+    && lastUpload.body.includes(`<node id="${bench}" version="0" changeset="101" lat="31.777" lon="35.2165"><tag k="amenity" v="bench"/></node>`) && !lastUpload.body.includes(`way id="${residential}"`), JSON.stringify({ afterSave, body: lastUpload?.body }));
+  await tagWay(residential, 'surface', 'gravel');
+  await sKey('s');
+  await waitFor(async () => (await sStatus()) === 'Changes successfully saved' && calls('changeset/101/upload').length === 3);
+  check('the next save goes straight into the open changeset', calls('changeset/create').length === 1 && calls('changeset/101/upload').at(-1).body.includes(`<way id="${residential}" version="9" changeset="101">`),
+    JSON.stringify({ creates: calls('changeset/create').length, uploads: calls('changeset/101/upload').map(c => c.body), status: await sStatus(), dialogs: await dialogText() }));
+  await sKey('c');
+  await waitFor(async () => (await sStatus()) === 'Changeset closed');
+  check('C closes the changeset', calls('changeset/101/close').length === 1);
+  await tagWay(residential, 'surface', 'dirt');
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('Save Changes'));
+  check('the S that opens the Save dialog is not typed into the comment', await sp.$eval('dialog .sd-comment', el => el.value === '' && document.activeElement === el));
+  osm.uploads.push({ status: 400, body: `Element way/${residential} has duplicate tags with key name` });
+  await clickDialog('Save >');
+  await waitFor(async () => (await dialogText()).includes('problem with your changes'));
+  await clickDialog('OK');
+  check('a problem in the edit shows the object, and the dialog says the upload failed', await sp.evaluate(w => window.p4.controller.state.selection[0]?.id === w, residential)
+    && (await dialogText()).includes('Failure when uploading data'));
+  await clickDialog('Close');
+  osm.uploads.push({ status: 409, body: `Version mismatch: Provided 9, server had: 10 of Way ${residential}` });
+  osm.ways[residential] = null;
+  const downloads = calls(`way/${residential}/full.json`).length;
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('changed by another mapper'));
+  await clickDialog('Yes');
+  await waitFor(async () => (await dialogText()).includes('Please wait a few minutes before you retry'));
+  await clickDialog('Retry');
+  const retryAsked = await waitFor(async () => calls(`way/${residential}/full.json`).length === downloads + 2 && (await dialogText()).includes('Please wait a few minutes before you retry'));
+  check('when downloading the other mapper\'s version fails, a possible server problem is explained with a Retry button, which tries again', retryAsked
+    && (await dialogText()).includes("Couldn't download the current version from OpenStreetMap. There may be a problem with its servers.") && (await dialogText()).includes('OSM API 503: Unavailable'), await dialogText());
+  await clickDialog('Cancel');
+  check('Cancel ends the save as failed', (await dialogText()).includes('Failure when uploading data'), await dialogText());
+  await clickDialog('Close');
+  osm.uploads.push({ status: 500, body: 'Internal error' }, { status: 409, body: 'The changeset 102 was closed at 2026-12-24 10:00:00 UTC' });
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('A server error occurred'));
+  await clickDialog('Yes');
+  await waitFor(async () => (await dialogText()).includes('no longer valid'));
+  await sp.evaluate(() => {
+    const status = document.getElementById('status');
+    const observer = new MutationObserver(() => {
+      if (status.textContent !== 'Changes successfully saved') return;
+      observer.disconnect();
+      window.p4.graph.createNode({ amenity: 'bench' }, 28, 34.9, window.p4.undo.addAction);
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', keyCode: 83, bubbles: true }));
+    });
+    observer.observe(status, { childList: true, characterData: true, subtree: true });
+  });
+  await clickDialog('Yes');
+  await waitFor(async () => (await sStatus()) === 'Changes successfully saved');
+  check('Yes retries after a server error, and a closed changeset is replaced by a new one', calls('changeset/create').length === 3 && calls('changeset/103/upload').length === 1);
+  const asked = await waitFor(async () => (await dialogText()).includes('a long way away'));
+  check('S as soon as a save ends starts the next save, here with an edit far from the open changeset', asked, await dialogText());
+  await sp.click('dialog .sd-remember input');
+  await clickDialog('Yes');
+  await waitFor(async () => (await dialogText()).includes('Save Changes'));
+  check('an edit far from the open changeset asks to start a new one, and Yes with "Remember my answer" closes it', calls('changeset/103/close').length === 1
+    && await sp.evaluate(() => localStorage.getItem('potlatch4.afar_answer')) === 'yes');
+  await clickDialog('Save >');
+  await waitFor(async () => (await sStatus()) === 'Changes successfully saved');
+  await sp.evaluate(() => window.p4.graph.createNode({ amenity: 'bench' }, 31.777, 35.2165, window.p4.undo.addAction));
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('Save Changes'));
+  check('the remembered answer is used without asking', calls('changeset/104/close').length === 1);
+  await clickDialog('Cancel');
+  await sp.click('#options');
+  await sp.click('#forget-answers');
+  check('Forget remembered answers clears it', await sp.evaluate(() => localStorage.getItem('potlatch4.afar_answer')) === null);
+  sp.once('dialog', d => d.dismiss());
+  await sp.select('#server', 'dev');
+  check('changing the server with unsaved changes asks first, and Cancel keeps it', await sp.$eval('#server', el => el.value) === 'live');
+  await sp.click('#logout');
+  check('Log out forgets the token', await sp.evaluate(() => localStorage.getItem('potlatch4.token.live')) === null && await sp.$eval('#logout', el => el.disabled));
+  await sp.evaluate(() => { localStorage.setItem('potlatch4.server', 'dev'); location.reload(); });
+  await sp.waitForFunction(() => window.p4);
+  await sp.evaluate(() => window.p4.ready());
+  await settle(sp);
+  const badgeText = await sp.$eval('#server-badge', el => (el.hidden ? '' : el.textContent));
+  const devHosts = new Set(osm.calls.map(c => c.host));
+  check('the dev server shows on the toolbar', badgeText === 'OpenStreetMap dev server' && await sp.$eval('#server', el => el.value) === 'dev', JSON.stringify([badgeText, ...devHosts]));
+  await sp.evaluate(() => localStorage.clear());
+  await sp.close();
 } finally {
   await browser.close();
   await server.close();
