@@ -4,8 +4,10 @@
  * select a way by clicking it, pan by dragging empty map, zoom with the wheel, and deselect by clicking empty map.
  * Then opens objects from the address as iD does, and checks that a lake larger than the view is filled.
  * Uses offline fixtures and recorded OSM API responses, so it needs no network. Exits non-zero on failure.
+ * With COVERAGE set, records the coverage of the app's code in every page, saved to coverage/browser/raw.
  */
 import { mkdirSync } from 'node:fs';
+import MCR from 'monocart-coverage-reports';
 import puppeteer from 'puppeteer-core';
 import { createServer } from 'vite';
 import { mockApi } from './mock-api.mjs';
@@ -21,6 +23,30 @@ const browser = await puppeteer.launch({
 });
 mkdirSync('screenshots', { recursive: true });
 const results = [];
+/** The coverage of the pages, and the pages whose coverage is still being recorded. */
+const coverage = { entries: [], pages: new Set() };
+if (process.env.COVERAGE) {
+  const newPage = browser.newPage.bind(browser);
+  browser.newPage = async () => {
+    const page = await newPage();
+    await page.coverage.startJSCoverage({ includeRawScriptCoverage: true, resetOnNavigation: false });
+    coverage.pages.add(page);
+    const close = page.close.bind(page);
+    page.close = async options => {
+      await stopCoverage(page);
+      return close(options);
+    };
+    return page;
+  };
+}
+
+/** Stop recording a page's coverage and keep it. */
+async function stopCoverage(page) {
+  if (!coverage.pages.delete(page)) return;
+  for (const e of await page.coverage.stopJSCoverage()) {
+    if (/^http:\/\/[^/]+\/src\//.test(e.url)) coverage.entries.push({ source: e.text, ...e.rawScriptCoverage });
+  }
+}
 
 /** Record a check result. */
 function check(name, ok, detail = '') {
@@ -1666,6 +1692,15 @@ try {
     && laterStatus === 'Map features failed to load: map_features/roads.xml: HTTP 404 | Next message', `${failedStatus}; then ${laterStatus}`);
   await fp.close();
 } finally {
+  if (process.env.COVERAGE) {
+    for (const page of [...coverage.pages]) await stopCoverage(page);
+    const report = MCR({
+      outputDir: 'coverage/browser',
+      reports: [['raw', { outputDir: 'raw' }], 'console-summary']
+    });
+    await report.add(coverage.entries);
+    await report.generate();
+  }
   await browser.close();
   await server.close();
 }
