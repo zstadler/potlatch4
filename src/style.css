@@ -49,6 +49,12 @@ body { display: flex; flex-direction: column; }
 .tv-buttons { display: flex; gap: 6px; padding: 6px; background: #eee; }
 .tv-spacer { flex: 1; }
 .tv-editor { height: 390px; display: flex; flex-direction: column; background: #f4f4f4; }
+.tv-feature { padding: 0 0 15px; }
+.tv-feature-row { display: flex; align-items: center; gap: 4px; padding: 0 3px 7px; }
+.tv-feature-details { flex: 1; font-size: 14px; font-weight: bold; }
+.tv-feature-name { flex: 1; padding: 2px 6px; background: #fff; border: 1px solid #aaa; }
+.tv-feature-help img { display: block; }
+.tv-feature-summary { margin: 0 3px; }
 #options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }
 #options-panel label { display: flex; flex-direction: column; margin-bottom: 6px; }
 #options-panel p { margin: 0; }

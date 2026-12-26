@@ -1016,6 +1016,38 @@ try {
   await mapKey('t');
   const advanced = await p.evaluate(() => ({ grid: !!document.querySelector('#sidebar .tv-grid'), tab: document.querySelector('#sidebar .tv-bar .current')?.textContent }));
   check('T switches to the Simple tab and back to Advanced, as in Potlatch 3', simple.help && !simple.grid && simple.tab === 'Simple' && advanced.grid && advanced.tab === 'Advanced', JSON.stringify({ simple, advanced }));
+  /** The Simple tab's feature header. */
+  const header = () => p.evaluate(() => {
+    const h = document.querySelector('#sidebar .tv-feature');
+    const icon = h?.querySelector('.tv-feature-icon img');
+    const help = h?.querySelector('.tv-feature-help');
+    return h && { text: h.querySelector('.tv-feature-details').innerText.replace(/\s+/g, ' ').trim(), html: h.querySelector('.tv-feature-details').innerHTML, name: h.querySelector('.tv-feature-name').textContent,
+      icon: icon ? `${icon.getAttribute('src')} ${icon.naturalWidth}` : null, help: help ? `${help.href} ${help.target} ${help.querySelector('img').naturalWidth}` : null, summary: h.querySelector('.tv-feature-summary')?.innerText ?? null };
+  });
+  const residentialName = (await tagsOf('way', residential)).name;
+  await selectIds(['way', residential]);
+  await mapKey('t');
+  await new Promise(r => setTimeout(r, 300));
+  let h = await header();
+  check('the Simple tab shows the feature\'s icon, details, name and help link, as in Potlatch 3', !!h && h.text === residentialName && /<span style="font-size: 14px;?">\s*<b>/.test(h.html) && h.name === 'Residential road' && h.icon === 'features/highway__residential.png 75'
+    && h.help === 'https://wiki.openstreetmap.org/wiki/Tag:highway%3Dresidential potlatch_help 16' && h.summary === null, JSON.stringify(h));
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('name', '<i>A</i> & B', window.p4.undo.addAction), residential);
+  h = await header();
+  check('the details follow tag changes, with values shown as text', h.text === '<i>A</i> & B', JSON.stringify(h));
+  await mapKey('z');
+  await selectIds(['way', fresh2]);
+  h = await header();
+  check('an object with no feature shows a summary of its tags and relations', h.text === 'Not recognised Try looking at the tags under the advanced properties' && h.name === 'unknown' && h.icon === null && h.help === null
+    && /^Tags: source=Bing\nRelations: route \(.+\); route \(.+\) \(edit\)$/.test(h.summary), JSON.stringify(h));
+  await p.evaluate(() => document.querySelector('#sidebar .tv-feature-summary a').click());
+  check('its edit link opens the Advanced tab', await p.evaluate(() => document.querySelector('#sidebar .tv-bar .current')?.textContent === 'Advanced'));
+  await mapKey('t');
+  const fresh3 = await drawNew({ x: 300, y: 300 });
+  h = await header();
+  check('an object without tags asks for a feature to be chosen', h.text === 'No tags set Please use the menu below to define what this way is' && h.summary === null, JSON.stringify(h));
+  await mapKey('t');
+  await mapKey('Delete', true);
+  check('the new way is deleted again', await p.evaluate(w => window.p4.graph.ways.get(w).deleted, fresh3));
   await p.screenshot({ path: 'screenshots/e2e-tags.png' });
 
   /** The relations grid's rows as description|id|role. */
@@ -1382,6 +1414,16 @@ try {
     HTMLCanvasElement.prototype.getContext = function (type, ...rest) { return type === 'webgl2' ? null : getContext.call(this, type, ...rest); };
   });
   check('without WebGL 2, the page shows only a message that Potlatch 4 needs it', noWebGL === "Potlatch 4 needs WebGL 2, which this browser doesn't support or has turned off.", noWebGL);
+  const fp = await browser.newPage();
+  await fp.setRequestInterception(true);
+  fp.on('request', request => (request.url().endsWith('/map_features/roads.xml') ? request.respond({ status: 404, body: 'Not found' }) : request.continue()));
+  await fp.goto('http://localhost:1422/?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
+  const failedStatus = await fp.waitForFunction(() => document.getElementById('status').textContent.includes('Map features'), { timeout: 10000 }).then(() => fp.$eval('#status', el => el.textContent)).catch(() => '');
+  await fp.evaluate(() => window.p4.controller.onAlert('Next message'));
+  const laterStatus = await fp.$eval('#status', el => el.textContent);
+  check('a map features file that fails to load is named in the status bar, and stays there', failedStatus.startsWith('Map features failed to load: map_features/roads.xml: HTTP 404')
+    && laterStatus === 'Map features failed to load: map_features/roads.xml: HTTP 404 | Next message', `${failedStatus}; then ${laterStatus}`);
+  await fp.close();
 } finally {
   await browser.close();
   await server.close();
