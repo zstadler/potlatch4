@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { UndoStack } from '../src/osm/actions';
 import { Graph, Node, Way } from '../src/osm/model';
-import { loadMapFeatures, MapFeatures } from '../src/presets/mapfeatures';
+import { changeFeature, loadMapFeatures, MapFeatures } from '../src/presets/mapfeatures';
 
 Object.assign(globalThis, { DOMParser, XMLSerializer });
 
@@ -70,6 +71,17 @@ describe('The map features file (Potlatch 3 map_features.xml)', () => {
     const input = track.inputs.find(i => i.key === 'tracktype')!;
     expect([track.name, input.type, input.presence, input.category]).toEqual(['Track', 'choice', 'always', 'Details']);
     expect(input.choices.map(c => `${c.value} ${c.icon}`)).toEqual([1, 2, 3, 4, 5].map(g => `grade${g} features/tracktype__grade${g}.png`));
+  });
+
+  it('offers the categories with features of each type, in its order, an area also offering line features', () => {
+    const names = (type: 'point' | 'line' | 'area' | 'relation') => mf.categoriesForType(type).map(c => c.category.name);
+    expect(mf.categories.map(c => c.name).slice(0, 3)).toEqual(['Roads', 'Paths', 'Shopping']);
+    expect(names('line').slice(0, 2)).toEqual(['Roads', 'Paths']);
+    expect(names('area')).toEqual(expect.arrayContaining(['Roads', 'Buildings', 'Landuse']));
+    expect(names('point')[0]).toBe('Shopping');
+    const roads = mf.categoriesForType('line')[0].features.map(f => f.name);
+    expect(roads.slice(0, 2)).toEqual(['Motorway', 'Motorway link']);
+    expect(mf.categoriesForType('area')[0].features.map(f => f.name)).toEqual(expect.arrayContaining(roads));
   });
 
   it('recognises railway spurs and sidings', () => {
@@ -167,6 +179,43 @@ describe('Map features (Potlatch 3 MapFeatures and Feature)', () => {
     expect([lanes.attr('minimum', '0'), lanes.attr('maximum', '100')]).toEqual(['1', '100']);
     expect([oneway, lanes, note].map(i => i.isOnBasicTab(node({})))).toEqual([true, false, false]);
     expect([oneway, lanes, note].map(i => i.isOnBasicTab(node({ lanes: '2', note: 'x' })))).toEqual([true, true, false]);
+  });
+
+  it('changes an object to another feature in one undo step, keeping the other tags (Potlatch 3 changeFeatureType)', async () => {
+    const mf = await parse(`<mapFeatures>
+      <category name="Food" id="food"/><category name="Group" id="group"><category name="Inner" id="inner"/></category>
+      <feature name="Cafe"><category>food</category><point/><tag k="amenity" v="cafe"/><tag k="cuisine" v="coffee_shop"/></feature>
+      <feature name="Restaurant"><category>food</category><point/><area/><description>Somewhere to eat</description><tag k="amenity" v="restaurant"/>
+        <input type="freetext" key="cuisine" name="Cuisine"/></feature>
+      <feature name="Wood"><relation/><tag k="type" v="multipolygon"/><tag k="natural" v="wood"/></feature>
+      <feature name="Grass"><area/><tag k="landuse" v="grass"/></feature></mapFeatures>`);
+    const [cafe, restaurant, wood, grass] = mf.features;
+    expect([mf.categories.map(c => c.id), mf.categoriesForType('point').map(c => c.features.length), restaurant.description]).toEqual([['food'], [2], 'Somewhere to eat']);
+    const g = new Graph();
+    g.loadJSON({ elements: [
+      { type: 'node', id: 1, lat: 0, lon: 0, version: 1, tags: { amenity: 'cafe', cuisine: 'coffee_shop', name: 'A' } },
+      { type: 'node', id: 2, lat: 0, lon: 0, version: 1, tags: { name: 'B' } },
+      { type: 'relation', id: 3, version: 1, tags: { type: 'multipolygon', natural: 'wood' }, members: [] }
+    ] } as never);
+    const undo = new UndoStack();
+    const tags = () => JSON.stringify([g.nodes.get(1)!.tags, g.nodes.get(2)!.tags, g.relations.get(3)!.tags].map(t => Object.fromEntries(Object.entries(t).sort())));
+    const before = tags();
+    changeFeature(g.nodes.get(1)!, cafe, restaurant, undo.addAction);
+    changeFeature(g.nodes.get(2)!, null, cafe, undo.addAction);
+    changeFeature(g.relations.get(3)!, wood, grass, undo.addAction);
+    const after = tags();
+    expect(JSON.parse(after)).toEqual([{ amenity: 'restaurant', cuisine: 'coffee_shop', name: 'A' }, { amenity: 'cafe', cuisine: 'coffee_shop', name: 'B' }, { landuse: 'grass', type: 'multipolygon' }]);
+    undo.undo();
+    undo.undo();
+    undo.redo();
+    undo.undo();
+    undo.undo();
+    expect(tags()).toBe(before);
+    expect(undo.canUndo()).toBe(false);
+    undo.redo();
+    undo.redo();
+    undo.redo();
+    expect(tags()).toBe(after);
   });
 
   it('gives the help page, or the wiki page of the first tag', async () => {

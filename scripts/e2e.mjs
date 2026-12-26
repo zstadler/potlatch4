@@ -1214,6 +1214,67 @@ try {
   await p.evaluate(w => { const way = window.p4.graph.ways.get(w); for (const [k, v] of [['highway', null], ['tracktype', null], ['railway', 'rail'], ['service', 'siding']]) way.setTag(k, v, window.p4.undo.addAction); }, fresh4);
   await tick();
   check('a railway siding is recognised, where Potlatch 3 shows a railway line', await p.$eval('#sidebar .tv-feature-name', el => el.textContent) === 'Railway siding');
+  /** The open feature menu: its categories and the shown category's tiles, with * for the current ones. */
+  const fmState = () => p.evaluate(() => {
+    const m = document.querySelector('.fm-menu');
+    const mark = e => `${e.textContent}${e.classList.contains('current') ? '*' : ''}`;
+    return m && { categories: [...m.querySelectorAll('.fm-category')].map(mark), tiles: [...m.querySelectorAll('.fm-tile')].map(mark), images: [...m.querySelectorAll('.fm-tile img')].every(i => i.naturalWidth > 0) };
+  });
+  const fmClick = (selector, text) => p.evaluate((s, t) => [...document.querySelectorAll(s)].find(e => e.textContent === t).click(), selector, text);
+  await selectIds(['way', residential]);
+  await p.click('#sidebar .tv-feature-name');
+  await new Promise(r => setTimeout(r, 300));
+  let fm = await fmState();
+  check('the feature name opens the feature menu at the feature\'s category, with the feature marked, as in Potlatch 3', !!fm && fm.categories[0] === 'Roads*' && fm.categories[1] === 'Paths'
+    && fm.tiles.includes('Residential road*') && fm.tiles[0] === 'Motorway' && fm.images, JSON.stringify(fm));
+  await fmClick('.fm-category', 'Paths');
+  const fmPaths = (await fmState()).tiles;
+  check('a category shows its features', fmPaths.length > 3 && !fmPaths.includes('Motorway') && (await fmState()).categories[1] === 'Paths*', fmPaths.join());
+  await p.keyboard.press('Escape');
+  check('Esc closes the menu, keeping the selection', !(await p.$('.fm-menu')) && await p.$eval('#sidebar .tv-feature-name', el => el.textContent) === 'Residential road');
+  await p.click('#sidebar .tv-feature-name');
+  await p.click('#sidebar .tv-feature-details');
+  await tick();
+  check('a click elsewhere closes it', !(await p.$('.fm-menu')));
+  await p.click('#sidebar .tv-feature-name');
+  const fmRedrawn = await p.evaluate(() => {
+    window.p4.tagViewer.refresh();
+    const key = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(key);
+    return `${!!document.querySelector('.fm-menu')} ${key.defaultPrevented}`;
+  });
+  check('redrawing the panel closes the menu, and Esc then reaches the map', fmRedrawn === 'false false', fmRedrawn);
+  await p.click('#sidebar .tv-feature-name');
+  await p.click('#sidebar .tv-feature-name');
+  const fmToggled = await p.$$eval('.fm-menu', m => m.length);
+  await p.click('#sidebar .tv-feature-name');
+  const fmAgain = await p.$$eval('.fm-menu', m => m.length);
+  await p.keyboard.press('Escape');
+  check('the feature name opens and closes the menu', fmToggled === 0 && fmAgain === 1, `${fmToggled} ${fmAgain}`);
+  await selectIds(['way', residential]);
+  const fmBefore = await tagsOf('way', residential);
+  await p.click('#sidebar .tv-feature-name');
+  await fmClick('.fm-tile', 'Track');
+  await tick();
+  const fmAfter = await tagsOf('way', residential);
+  check('choosing a feature changes the feature\'s tags, keeping the others, and the editors follow', !(await p.$('.fm-menu')) && fmAfter.highway === 'track' && fmAfter.name === fmBefore.name && fmAfter.surface === fmBefore.surface
+    && await p.$eval('#sidebar .tv-feature-name', el => el.textContent) === 'Track' && (await edRows()).some(r => r.startsWith('Track type:')), `${JSON.stringify(fmAfter)} ${(await edRows()).join('|')}`);
+  await mapKey('z');
+  const fmUndone = await tagsOf('way', residential);
+  await mapKey('Z', true);
+  check('Z undoes the change in one step and Shift+Z redoes it', fmUndone.highway === 'residential' && (await tagsOf('way', residential)).highway === 'track');
+  await p.evaluate(() => { const { graph, controller } = window.p4; controller.select([[...graph.ways.values()].find(w => w.isArea() && w.tags.building)]); });
+  await tick();
+  await p.click('#sidebar .tv-feature-name');
+  const fmArea = await fmState();
+  await p.keyboard.press('Escape');
+  await p.evaluate(() => { const { graph, controller } = window.p4; controller.select([[...graph.nodes.values()].find(n => n.tags.amenity && n.parents.size === 0)]); });
+  await tick();
+  await p.click('#sidebar .tv-feature-name');
+  const fmPoint = await fmState();
+  await p.keyboard.press('Escape');
+  check('an area is offered area and line features, and a point is offered points', fmArea.categories.includes('Buildings*') && fmArea.categories[0] === 'Roads' && fmPoint.categories[0] === 'Shopping'
+    && !fmPoint.categories.includes('Roads') && fmPoint.categories.some(c => c.endsWith('*')), `${fmArea.categories.join()} | ${fmPoint.categories.join()}`);
   await p.evaluate(n => { while (window.p4.undo.undoActions.length > n) window.p4.undo.undo(); }, undoDepth);
   await tick();
   const tagsAfter = await tagsOf('way', residential);
@@ -1304,6 +1365,11 @@ try {
   await mapKey('z');
   check('map keys do nothing while a dialog is open, as in Potlatch 3', await p.evaluate(id => !window.p4.graph.relations.get(id).deleted, freshRel));
   check('the relation editor starts on the Simple tab, as in Potlatch 3', await p.$eval('dialog .tv-bar .current', el => el.textContent) === 'Simple');
+  await p.click('dialog .tv-feature-name');
+  const dialogMenu = await p.evaluate(() => { const m = document.querySelector('.fm-menu'); return m ? `${!!m.closest('dialog')} ${m.querySelector('.fm-category.current')?.textContent}` : 'none'; });
+  await p.keyboard.press('Escape');
+  await tick();
+  check('in the relation editor, the feature menu opens over the dialog with relation features, and Esc closes only the menu', dialogMenu.startsWith('true ') && !(await p.$('.fm-menu')) && !!(await p.$('dialog[open]')), dialogMenu);
   await clickText('dialog .tv-bar a', 'Advanced');
   await clickText('dialog .tv-links a', 'Add');
   await p.keyboard.press('Escape');
