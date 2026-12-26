@@ -1,8 +1,9 @@
 import { CompositeUndoableAction, type Perform, type UndoStack } from '../osm/actions';
 import { DIFFERENT, EntityCollection } from '../osm/collection';
 import { Node as OsmNode, Relation, Way, type Entity, type Graph, type Member } from '../osm/model';
-import { escapeHTML, type Feature, type Input, type MapFeatures } from '../presets/mapfeatures';
+import { changeFeature, escapeHTML, type Feature, type FeatureType, type Input, type MapFeatures } from '../presets/mapfeatures';
 import { editor } from './editors';
+import { openFeatureMenu } from './featuremenu';
 
 /** The text of a new tag row before it is edited (Potlatch 3 TagGrid.addNewTag). */
 const NEW_KEY = '(new tag)';
@@ -140,7 +141,7 @@ export class TagViewer {
       this.focusAfter = { key: active.dataset.key!, field: active.dataset.field };
     }
     this.root.replaceChildren();
-    for (const list of document.querySelectorAll('.ed-list')) list.remove();
+    for (const list of document.querySelectorAll('.ed-list, .fm-menu')) list.remove();
     const shown = this.shown;
     if (!shown && this.entities.length > 1) {
       this.root.append(element('div', 'tv-content', element('p', 'tv-help', 'You have selected multiple items.')));
@@ -460,12 +461,15 @@ export class TagViewer {
 
   /**
    * The feature's icon and details, name and help link, or for an object without a feature, a summary of its tags and
-   * relations (Potlatch 3 TagViewer.updateCategoryImageAndText).
+   * relations; the name opens the feature menu (Potlatch 3 TagViewer.updateCategoryImageAndText).
    */
   private featureHeader(entity: Entity, feature: Feature | null): HTMLElement {
     const icon = element('div', 'tv-feature-icon');
     const details = element('div', 'tv-feature-details');
-    const name = element('div', 'tv-feature-name', feature?.name ?? 'unknown');
+    const name = element('button', 'tv-feature-name', feature?.name ?? 'unknown');
+    name.type = 'button';
+    name.disabled = !this.mapFeatures;
+    name.onclick = () => openFeatureMenu(name, this.mapFeatures!, featureType(entity), feature, f => changeFeature(entity, feature, f, this.undo.addAction));
     const header = element('div', 'tv-feature', element('div', 'tv-feature-row', icon, details), element('div', 'tv-feature-row', name));
     if (feature) {
       if (feature.image) icon.append(Object.assign(document.createElement('img'), { src: feature.image, alt: '' }));
@@ -697,6 +701,13 @@ export function link(label: string, onclick: () => void): HTMLAnchorElement {
     if (!a.classList.contains('disabled')) onclick();
   };
   return a;
+}
+
+/** An object's type in the feature menu: a closed way or multipolygon is an area (Potlatch 3 TagViewer.limitType). */
+function featureType(entity: Entity): FeatureType {
+  if (entity instanceof OsmNode) return 'point';
+  if (entity instanceof Way) return entity.isArea() ? 'area' : 'line';
+  return entity.tags.type === 'multipolygon' ? 'area' : 'relation';
 }
 
 /** Create an element with a class and children. */

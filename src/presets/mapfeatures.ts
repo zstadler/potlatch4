@@ -1,9 +1,15 @@
+import { CompositeUndoableAction, type Perform } from '../osm/actions';
 import type { Entity, Relation } from '../osm/model';
 
 /** A tag that identifies a feature; `vmatch` gives other values that match, "*" or a regular expression. */
 export type FeatureTag = { k: string; v: string; vmatch: string };
 /** A parent the object must have, at least `minimum` times (Potlatch 3 Feature.withins). */
 export type Within = { entity: string; k: string; v?: string; minimum?: number; role?: string };
+
+/** A category of features in the feature menu (Potlatch 3 Category). */
+export type Category = { id: string; name: string };
+/** The type of an object in the feature menu: point, line, area or relation. */
+export type FeatureType = 'point' | 'line' | 'area' | 'relation';
 
 /** When an input is shown on the Basic tab: always, when the object has its tag, or only on its category's tab (Potlatch 3 Presence). */
 export type Presence = 'always' | 'onTagMatch' | 'withCategory';
@@ -65,6 +71,9 @@ export class Feature {
   readonly name: string | null;
   /** The icon image, a path relative to the app. */
   readonly image: string | null;
+  /** The ids of the feature's categories. */
+  readonly categories: string[];
+  readonly description: string | null;
   readonly tags: FeatureTag[];
   readonly withins: Within[];
   /** The inputs of the feature and its input sets, by sort order and then name (Potlatch 3 Feature.editors). */
@@ -72,12 +81,16 @@ export class Feature {
   private readonly help: string | null;
   /** The icon element's content, HTML with variables. */
   private readonly iconHTML: string | null;
+  private readonly types: Set<string>;
 
   /** Read a feature from its element, with the inputs of the input sets it refers to. */
   constructor(el: Element, inputs: (el: Element) => Input[]) {
     this.name = el.getAttribute('name');
     const icon = children(el, 'icon')[0];
     this.image = icon?.getAttribute('image') || null;
+    this.categories = children(el, 'category').map(text);
+    this.description = children(el, 'description')[0] ? text(children(el, 'description')[0]) : null;
+    this.types = new Set(['point', 'line', 'area', 'relation'].filter(t => children(el, t).length > 0));
     this.iconHTML = icon ? [...icon.childNodes].map(n => new XMLSerializer().serializeToString(n)).join('') : null;
     this.tags = children(el, 'tag').map(t => ({ k: t.getAttribute('k') ?? '', v: t.getAttribute('v') ?? '', vmatch: t.getAttribute('vmatch') ?? '' }));
     this.withins = children(el, 'within').map(w => {
@@ -89,6 +102,11 @@ export class Feature {
     });
     this.help = children(el, 'help')[0] ? text(children(el, 'help')[0]) : null;
     this.inputs = inputs(el).sort((a, b) => b.sortOrder - a.sortOrder || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }
+
+  /** Whether the feature is of a type; a line feature is an area feature too (Potlatch 3 Feature.isType). */
+  isType(type: FeatureType): boolean {
+    return this.types.has(type) || (type === 'area' && this.types.has('line'));
   }
 
   /** The help page, or else the OSM wiki page of the feature's first tag; null without either. */
@@ -123,6 +141,8 @@ export class Feature {
 /** The features of the map features file, in its order (Potlatch 3 MapFeatures). */
 export class MapFeatures {
   readonly features: Feature[];
+  /** The categories, leaving out those with categories inside them (Potlatch 3 MapFeatures.categories). */
+  readonly categories: Category[];
 
   /** Read the features of a document whose includes are already in place. Features share the inputs of an input set. */
   constructor(doc: Document) {
@@ -139,12 +159,36 @@ export class MapFeatures {
       })
     ];
     this.features = [...doc.getElementsByTagName('feature')].map(el => new Feature(el, inputs));
+    this.categories = children(doc.documentElement, 'category').filter(c => children(c, 'category').length === 0)
+      .map(c => ({ id: c.getAttribute('id') ?? '', name: c.getAttribute('name') ?? '' }));
+  }
+
+  /** The categories with features of a type, each with those features (Potlatch 3 MapFeatures.getCategoriesForType). */
+  categoriesForType(type: FeatureType): { category: Category; features: Feature[] }[] {
+    return this.categories.map(category => ({ category, features: this.features.filter(f => f.categories.includes(category.id) && f.isType(type)) }))
+      .filter(c => c.features.length > 0);
   }
 
   /** The first feature that an object matches, or null (Potlatch 3 MapFeatures.findMatchingFeature). */
   findMatchingFeature(entity: Entity): Feature | null {
     return this.features.find(f => f.matches(entity)) ?? null;
   }
+}
+
+/**
+ * Change an object to another feature in one undo step: remove the tags of its feature, apart from those the new
+ * feature has inputs for and a multipolygon's type, and set the new feature's tags (Potlatch 3
+ * TagViewer.changeFeatureType).
+ */
+export function changeFeature(entity: Entity, from: Feature | null, to: Feature, performAction: Perform): void {
+  const action = new CompositeUndoableAction(`Set ${entity.type} ${entity.id} to ${to.name}`);
+  const editable = new Set(to.inputs.map(i => i.key));
+  for (const tag of from?.tags ?? []) {
+    if (tag.k === 'type' && tag.v === 'multipolygon' && entity.type === 'relation') continue;
+    if (!editable.has(tag.k)) entity.setTag(tag.k, null, action.push);
+  }
+  for (const tag of to.tags) entity.setTag(tag.k, tag.v, action.push);
+  performAction(action);
 }
 
 /**
