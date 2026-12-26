@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Graph, Node, Way } from '../src/osm/model';
-import { loadNestedCSS, parseCSSColor, RuleSet } from '../src/mapcss/ruleset';
+import { Expression } from '../src/mapcss/eval';
+import { Condition, loadNestedCSS, parseCSSColor, RuleSet } from '../src/mapcss/ruleset';
 
 /** Read a file from public/, as the app fetches it. */
 async function readPublic(url: string): Promise<string> {
@@ -117,5 +118,94 @@ describe('MapCSS fixes beyond Potlatch 3', () => {
     expect(sl.shapeStyles.default.num('width')).toBe(6);
     expect(sl.shapeStyles.default.num('color')).toBe(0xff0000);
     expect(sl.textStyles.default.str('text')).toBe('name');
+  });
+});
+
+describe('MapCSS details', () => {
+  it('tests regex and numeric conditions, and nothing for an unknown test', () => {
+    expect(new Condition('regex', 'name', '^main').test({ name: 'Main Street' })).toBe(true);
+    expect(new Condition('regex', 'name', '^main').test({ name: 'Old Main' })).toBe(false);
+    expect(new Condition('<', 'lanes', '3').test({ lanes: '2' })).toBe(true);
+    expect(new Condition('<', 'lanes', '3').test({ lanes: '3' })).toBe(false);
+    expect(new Condition('>', 'lanes', '3').test({ lanes: '4' })).toBe(true);
+    expect(new Condition('>', 'lanes', '3').test({ lanes: '3' })).toBe(false);
+    expect(new Condition('like', 'lanes', '3').test({ lanes: '3' })).toBe(false);
+  });
+
+  it('parses regex, < and > conditions in selectors', () => {
+    const rs = ruleset('way[name=~/^main/] { width: 1; } way[lanes<2] { color: red; } way[lanes>3] { color: blue; }');
+    const style = (tags: Record<string, string>) => rs.getStyles(new Way(1, tags), { ...tags }, 17).shapeStyles.default;
+    expect(style({ name: 'Main Street' }).num('width')).toBe(1);
+    expect(style({ name: 'Old Main' })).toBeUndefined();
+    expect(style({ lanes: '1' }).num('color')).toBe(0xff0000);
+    expect(style({ lanes: '4' }).num('color')).toBe(0x0000ff);
+    expect(style({ lanes: '2' })).toBeUndefined();
+  });
+
+  it('parses a class that must not be set', () => {
+    const rs = ruleset('way!.area { width: 1; }');
+    expect(rs.getStyles(new Way(1, {}), {}, 17).shapeStyles.default.num('width')).toBe(1);
+    expect(rs.getStyles(new Way(1, {}), { '.area': 'yes' }, 17).shapeStyles.default).toBeUndefined();
+  });
+
+  it('ignores a condition it cannot parse, and words it does not know', () => {
+    const rs = ruleset('@charset way[=x] { width: 2; }');
+    expect(rs.getStyles(new Way(1, {}), {}, 17).shapeStyles.default.num('width')).toBe(2);
+  });
+
+  it('parses zoom ranges up to a zoom and at one zoom, and ignores others', () => {
+    const rs = ruleset('way|z-15 { width: 1; } way|z16 { color: red; } way|z1-2-3 { casing-width: 2; }');
+    const at = (zoom: number) => rs.getStyles(new Way(1, {}), {}, zoom).shapeStyles.default;
+    expect(at(15).num('width')).toBe(1);
+    expect(at(16).num('width')).toBeNaN();
+    expect(at(16).num('color')).toBe(0xff0000);
+    expect(at(17).num('color')).toBeNaN();
+    expect(at(17).num('casing_width')).toBe(2);
+  });
+
+  it('marks style lists of zoom-specific rules as valid at their zoom only', () => {
+    const plain = ruleset('way { width: 1; }').getStyles(new Way(1, {}), {}, 17);
+    const zoomed = ruleset('way|z17 { width: 1; }').getStyles(new Way(1, {}), {}, 17);
+    expect(plain.isValidAt(12)).toBe(true);
+    expect(zoomed.isValidAt(17)).toBe(true);
+    expect(zoomed.isValidAt(16)).toBe(false);
+  });
+
+  it('collects shield styles, which draw nothing by themselves', () => {
+    const sl = ruleset('way { shield-image: shields/a.png; shield-width: 20; }').getStyles(new Way(1, {}), {}, 17);
+    expect(sl.shieldStyles.default.str('shield_image')).toBe('shields/a.png');
+    expect(sl.shieldStyles.default.num('shield_width')).toBe(20);
+    expect(sl.shieldStyles.default.drawn).toBe(false);
+  });
+
+  it('casts tag() values to whole numbers, yes/no and text', () => {
+    const rs = ruleset("node { text: name; font-size: tag('size'); text-center: tag('centre'); font-family: tag('font'); }");
+    const n = new Node(1, 0, 0, { name: 'A', size: '12.7', centre: 'no', font: 'Arial' });
+    const t = rs.getStyles(n, { ...n.tags }, 17).textStyles.default;
+    expect(t.num('font_size')).toBe(12);
+    expect(t.bool('text_center')).toBe(false);
+    expect(t.str('font_family')).toBe('Arial');
+    n.tags.centre = 'yes';
+    expect(rs.getStyles(n, { ...n.tags }, 17).textStyles.default.bool('text_center')).toBe(true);
+  });
+
+  it('sets tags from tag() values', () => {
+    const rs = ruleset("way { set label = tag('name'); } way[label=X] { width: 3; }");
+    const w = new Way(1, { name: 'X' });
+    expect(rs.getStyles(w, { ...w.tags }, 17).shapeStyles.default.num('width')).toBe(3);
+  });
+});
+
+describe('MapCSS eval()', () => {
+  it('multiplies, divides, negates and groups', () => {
+    expect(new Expression('(_width + 2) * 3 / 2').exec({ _width: 4 })).toBe(9);
+    expect(new Expression('-_width').exec({ _width: 4 })).toBe(-4);
+    expect(new Expression('10 - -2').exec({})).toBe(12);
+  });
+
+  it('gives NaN for what it cannot evaluate', () => {
+    expect(new Expression('#').exec({})).toBeNaN();
+    expect(new Expression('').exec({})).toBeNaN();
+    expect(new Expression('lanes * 2').exec({})).toBeNaN();
   });
 });

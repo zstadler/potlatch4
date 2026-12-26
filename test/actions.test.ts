@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AddNodeToWayAction, BeginWayAction, CompositeUndoableAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
-  ReplaceNodeWithNewAction, SplitWayAction, UndoStack, UnjoinNodeAction, type Perform
+  ReplaceNodeWithNewAction, SplitWayAction, UndoableAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../src/osm/actions';
 import { DIFFERENT, EntityCollection } from '../src/osm/collection';
 import { Graph, type Node, type Way } from '../src/osm/model';
@@ -155,6 +155,51 @@ describe('Undoable actions (Potlatch 3 halcyon/connection/actions)', () => {
     roundTrip((g, undo) => g.relations.get(20)!.insertMember(1, { type: 'way', ref: 11, role: '' }, undo.addAction));
     roundTrip((g, undo) => g.relations.get(20)!.appendMember({ type: 'way', ref: 999, role: '' }, undo.addAction));
     roundTrip((g, undo) => g.relations.get(20)!.removeMemberByIndex(0, undo.addAction));
+  });
+
+  it('deletes a relation whose only member is removed by index', () => {
+    const { g } = roundTrip((g, undo) => {
+      g.relations.get(20)!.removeMemberByIndex(1, undo.addAction);
+      g.relations.get(20)!.removeMemberByIndex(0, undo.addAction);
+    });
+    expect([g.relations.get(20)!.deleted, g.ways.get(10)!.parents.size]).toEqual([true, 0]);
+  });
+
+  it('adds nothing to undo for removing a node or member that is not there', () => {
+    const g = small();
+    const undo = new UndoStack();
+    g.ways.get(10)!.removeNode(g.nodes.get(4)!, undo.addAction);
+    g.relations.get(20)!.removeMember(g.nodes.get(1)!, undo.addAction);
+    expect([undo.canUndo(), g.ways.get(10)!.nodes.length, g.relations.get(20)!.members.length]).toEqual([false, 3, 2]);
+  });
+
+  it('removes the repeat left behind where a removed node was between two copies of one node', () => {
+    const { g } = roundTrip((g, undo) => {
+      const w = g.ways.get(11)!;
+      w.appendNode(g.nodes.get(3)!, undo.addAction);
+      w.removeNode(g.nodes.get(4)!, undo.addAction);
+    });
+    expect(g.ways.get(11)!.nodes.map(n => n.id)).toEqual([3]);
+  });
+
+  it('undoes the done part of a composite action when a later part fails, and redoes the undone part when an undo fails', () => {
+    const g = small();
+    const w = g.ways.get(10)!;
+    const failing = new CompositeUndoableAction('Fails');
+    w.setTag('name', 'A', failing.push);
+    failing.push(new UndoableAction());
+    expect(failing.doAction()).toBe(UndoableAction.FAIL);
+    expect([w.tags.name, w.modified]).toEqual([undefined, false]);
+
+    const undo = new UndoStack();
+    const way = g.createWay({}, [g.nodes.get(1)!], undo.addAction);
+    const stuck = new CompositeUndoableAction('Stuck');
+    stuck.push(new AddNodeToWayAction(way, g.nodes.get(4)!, way.nodes, -1));
+    way.setTag('name', 'B', stuck.push);
+    undo.addAction(stuck);
+    g.relations.get(20)!.appendMember({ type: 'way', ref: way.id, role: '' }, a => a.doAction());
+    undo.undo();
+    expect([way.nodes.map(n => n.id), way.tags.name, undo.lastAction]).toEqual([[1, 4], 'B', stuck]);
   });
 
   it('creates entities with ids counting down from -1, unique across undo and redo', () => {
@@ -322,6 +367,16 @@ describe('Step 2 actions (Potlatch 3 halcyon/connection/actions)', () => {
     expect(g.ways.get(10)!.nodes.map(n => [n.id, n.lat])).toEqual([[3, 0.001], [2, 0.001], [1, 0.001]]);
   });
 
+  it('joins a node onto the nodes at its position, and into ways that have none of them', () => {
+    const { g } = roundTrip((g, undo) => {
+      const dupe = g.createNode({}, 0.001, 0.002, undo.addAction);
+      g.createWay({}, [dupe, g.nodes.get(5)!], undo.addAction);
+      undo.addAction(new JoinNodeAction(g.nodes.get(4)!, [dupe], [g.ways.get(10)!, g.ways.get(11)!]));
+    });
+    const way = [...g.ways.values()].find(w => w.id < 0)!;
+    expect([way.nodes.map(n => n.id), g.ways.get(10)!.nodes.map(n => n.id), g.ways.get(11)!.nodes.map(n => n.id)]).toEqual([[4, 5], [1, 2, 4, 3], [3, 4]]);
+  });
+
   it('joins a node into a way, unjoins a junction, replaces a node and merges nodes, and redoes each the same way', () => {
     roundTrip((g, undo) => undo.addAction(new JoinNodeAction(g.nodes.get(4)!, [], [g.ways.get(10)!])));
     roundTrip((g, undo) => undo.addAction(new UnjoinNodeAction(g.nodes.get(3)!, g.ways.get(10)!, (t, la, lo, p) => g.createNode(t, la, lo, p))));
@@ -350,6 +405,14 @@ describe('Step 2 actions (Potlatch 3 halcyon/connection/actions)', () => {
     const undo = new UndoStack();
     undo.addAction(new ReplaceNodeWithNewAction(g.nodes.get(5)!, p => g.createNode({}, 0.001, 0, p)));
     expect([g.relations.get(32)!.deleted, g.relations.get(32)!.members]).toEqual([false, [{ type: 'node', ref: -1, role: '' }]]);
+  });
+
+  it('finds where the loop of a P-shaped way joins its stem', () => {
+    const g = small();
+    const stemFirst = g.createWay({}, [1, 2, 3, 4, 2].map(id => g.nodes.get(id)!), a => a.doAction());
+    const loopFirst = g.createWay({}, [2, 3, 4, 2, 1].map(id => g.nodes.get(id)!), a => a.doAction());
+    expect([stemFirst.isPShape(), stemFirst.getPJunctionNodeIndex()]).toEqual([true, 1]);
+    expect([loopFirst.isPShape(), loopFirst.getPJunctionNodeIndex()]).toEqual([true, 3]);
   });
 
   it('creates a POI', () => {

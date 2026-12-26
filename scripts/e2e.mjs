@@ -48,6 +48,14 @@ async function stopCoverage(page) {
   }
 }
 
+/** Keep the coverage recorded so far in a page that is about to reload, since reloading discards it. */
+async function keepCoverage(page) {
+  if (!coverage.pages.has(page)) return;
+  await stopCoverage(page);
+  await page.coverage.startJSCoverage({ includeRawScriptCoverage: true, resetOnNavigation: false });
+  coverage.pages.add(page);
+}
+
 /** Record a check result. */
 function check(name, ok, detail = '') {
   results.push({ name, ok });
@@ -202,6 +210,15 @@ try {
   check('relation= downloads it whole and fills it', requests.includes('relation/9351124/full.json') && s.lakeRings === 1 && s.centreBlue, `${requests.join(', ')}; rings ${s.lakeRings}`);
   await p.screenshot({ path: 'screenshots/e2e-relation.png' });
   const mapBox2 = await (await p.$('#map')).boundingBox();
+  const nothing = await p.evaluate(() => {
+    const { renderer, view } = window.p4;
+    const v = view.view();
+    for (let y = v.height / 2; y < v.height - 40; y += 10) for (let x = v.width / 2; x < v.width - 40; x += 10) if (!renderer.hitTest(x, y)) return { x, y };
+    return null;
+  });
+  await p.mouse.move(mapBox2.x + nothing.x - 20, mapBox2.y + nothing.y);
+  await p.mouse.click(mapBox2.x + nothing.x, mapBox2.y + nothing.y);
+  check('with the relation selected, a click where nothing is deselects it', await p.evaluate(() => window.p4.controller.state.selection.length === 0), JSON.stringify(nothing));
   const edge = await p.evaluate(() => {
     const { graph, renderer, view } = window.p4;
     const v = view.view();
@@ -785,6 +802,263 @@ try {
   e = await edit();
   check('Shift+Z then brings back the way with both nodes', e.ways.length === 1 && e.ways[0].length === 2 && e.nodes === 2, JSON.stringify(e));
   await p.close();
+
+  // Editing on an empty map, in a block of its own so that its names stay apart from the other checks'.
+  {
+    ({ p } = await open('?bg=none&zoom=19&lat=0.001&lon=0.001'));
+    await frame();
+    /** Create a way with `tags` through nodes at map pixels or existing node ids, and return its id and node ids. */
+    const makeWay = (pts, tags = { highway: 'path' }) => p.evaluate(([pts, tags]) => {
+      const { graph, undo, view } = window.p4;
+      const nodes = pts.map(q => (typeof q === 'number' ? graph.nodes.get(q) : (ll => graph.createNode({}, ll.lat, ll.lng, undo.addAction))(view.map.unproject(q))));
+      return { way: graph.createWay(tags, nodes, undo.addAction).id, nodes: nodes.map(n => n.id) };
+    }, [pts, tags]);
+    /** Create a POI with `tags` at map pixels and return its id. */
+    const makePOI = (q, tags) => p.evaluate(([q, tags]) => {
+      const { graph, undo, view } = window.p4;
+      const ll = view.map.unproject(q);
+      return graph.createNode(tags, ll.lat, ll.lng, undo.addAction).id;
+    }, [q, tags]);
+    /** The middle of the segment between two nodes, in map pixels. */
+    const between = async (n1, n2) => {
+      const [q1, q2] = [await at(n1), await at(n2)];
+      return { x: (q1.x + q2.x) / 2, y: (q1.y + q2.y) / 2 };
+    };
+    /** Whether node `id` is in the view. */
+    const inView = id => p.evaluate(i => window.p4.controller.onScreen(window.p4.graph.nodes.get(i)), id);
+    const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+    const wa = await makeWay([[200, 200], [400, 200], [600, 200]]);
+    const poi = await makePOI([300, 240], { amenity: 'bench' });
+    await frame();
+    await click(await between(wa.nodes[0], wa.nodes[1]));
+    await click(await at(poi), ['Shift']);
+    let e = await edit();
+    check('Shift+click on a POI with a way selected adds the POI to the way', e.state === 'SelectedWay' && same(await wayNodes(wa.way), [wa.nodes[0], poi, wa.nodes[1], wa.nodes[2]]), JSON.stringify(e));
+    await key('.');
+    e = await edit();
+    check('"." with a way selected selects its first node', e.state === 'SelectedWayNode' && e.selected[0] === `node/${wa.nodes[0]}`, JSON.stringify(e));
+    await click(await between(wa.nodes[1], wa.nodes[2]), ['Shift']);
+    e = await edit();
+    const inserted = await wayNodes(wa.way);
+    check('Shift+click on the way with one of its nodes selected adds a node there and selects it', inserted.length === 5 && e.state === 'SelectedWayNode' && e.selected[0] === `node/${inserted[3]}`, JSON.stringify({ e, inserted }));
+    await hover({ x: 520, y: 300 });
+    await key('o');
+    const dragging = (await edit()).state;
+    await click({ x: 520, y: 300 });
+    const replaced = await wayNodes(wa.way);
+    const replacement = await at(replaced[3]);
+    e = await edit();
+    check('O replaces the selected node with a new one at the mouse, to be dragged, as in Potlatch 3', dragging === 'DragWayNode' && replaced[3] !== inserted[3] && Math.hypot(replacement.x - 520, replacement.y - 300) < 1
+      && await p.evaluate(n => window.p4.graph.nodes.get(n).deleted, inserted[3]) && e.selected[0] === `node/${replaced[3]}`, JSON.stringify({ dragging, replaced, replacement, e }));
+    await key('z');
+    check('Z puts the old node back', same(await wayNodes(wa.way), inserted), JSON.stringify(await wayNodes(wa.way)));
+    await click(await between(wa.nodes[0], poi));
+    await key('.');
+    await key('x');
+    e = await edit();
+    check('X at the end of a way splits nothing', e.state === 'SelectedWayNode' && same(await wayNodes(wa.way), inserted) && e.wayIds.length === 1, JSON.stringify(e));
+    const pw = await makeWay([[200, 400], [300, 400], [400, 450], [300, 500]]);
+    await p.evaluate(([w, n]) => window.p4.graph.ways.get(w).appendNode(window.p4.graph.nodes.get(n), window.p4.undo.addAction), [pw.way, pw.nodes[1]]);
+    await frame();
+    await click(await between(pw.nodes[0], pw.nodes[1]));
+    await key('.');
+    await key('.');
+    await key('x');
+    e = await edit();
+    const loop = (await p.evaluate(n => window.p4.graph.nodes.get(n).parentWays.map(w => w.id), pw.nodes[2]))[0];
+    check('X at the junction of a P-shaped way splits off its loop, as in Potlatch 3', e.state === 'SelectedWay' && same(await wayNodes(pw.way), pw.nodes.slice(0, 2))
+      && same(await wayNodes(loop), [pw.nodes[1], pw.nodes[2], pw.nodes[3], pw.nodes[1]]), JSON.stringify({ e, loop: await wayNodes(loop) }));
+    const wc = await makeWay([[200, 600], [400, 600], [600, 600]]);
+    const wd = await makeWay([[400, 680], wc.nodes[1]]);
+    await frame();
+    await click(await between(wc.nodes[0], wc.nodes[1]));
+    await click(await at(wc.nodes[1]));
+    await key('-');
+    e = await edit();
+    check('"-" takes a junction node out of the selected way only', e.state === 'SelectedWay' && same(await wayNodes(wc.way), [wc.nodes[0], wc.nodes[2]]) && same(await wayNodes(wd.way), wd.nodes), JSON.stringify(e));
+    const wl = await makeWay([[200, 700], [400, 700], [box.width + 1500, 700]]);
+    await frame();
+    await click(await between(wl.nodes[0], wl.nodes[1]));
+    await key('n');
+    await new Promise(r => setTimeout(r, 700));
+    const lastShown = await inView(wl.nodes[2]);
+    await key('.');
+    await key('n');
+    await new Promise(r => setTimeout(r, 700));
+    e = await edit();
+    check('N shows the other end of the selected way, and N with its node selected goes back to its first node and selects the way, as in Potlatch 3', lastShown && await inView(wl.nodes[0]) && e.state === 'SelectedWay' && e.selected[0] === `way/${wl.way}`, JSON.stringify(e));
+    await p.evaluate(() => window.p4.controller.select([]));
+    await p.evaluate(() => window.p4.view.map.jumpTo({ center: [0.001, 0.001] }));
+    await frame();
+    const poiA = await makePOI([700, 200], { amenity: 'bench' });
+    const poiB = await makePOI([780, 200], { note: 'b' });
+    const poiC = await makePOI([860, 200], { note: 'c' });
+    const route = await p.evaluate(n => window.p4.graph.createRelation({ type: 'route', route: 'hiking' }, [{ type: 'node', ref: n, role: 'stop' }], window.p4.undo.addAction).id, poiA);
+    await frame();
+    await click(await at(poiA));
+    e = await edit();
+    const poiSelected = e.state === 'SelectedPOINode' && e.selected[0] === `node/${poiA}`;
+    await click(await at(poiB));
+    await key('r');
+    await key('R', true);
+    const b = await p.evaluate(([n, r]) => ({ tags: window.p4.graph.nodes.get(n).tags, member: window.p4.graph.relations.get(r).members.some(m => m.ref === n) }), [poiB, route]);
+    check('a click selects a POI, and R and Shift+R give the next POI its tags and relations', poiSelected && same(b, { tags: { note: 'b', amenity: 'bench' }, member: true }), JSON.stringify(b));
+    await click(await between(wa.nodes[0], poi));
+    await click(await at(wa.nodes[1]));
+    await key('r');
+    check('R gives a node of a way the tags of the POI selected before', (await p.evaluate(n => window.p4.graph.nodes.get(n).tags.amenity, wa.nodes[1])) === 'bench');
+    await click(await at(poiA));
+    await click(await at(poiB), ['Control']);
+    const two = (await edit()).selected;
+    await click(await at(poiC), ['Control']);
+    const three = (await edit()).selected;
+    await click(await at(poiB), ['Control']);
+    const less = (await edit()).selected;
+    await click(await at(poiC), ['Control']);
+    e = await edit();
+    check('Ctrl+click adds POIs to the selection and takes them out again, back to one selected POI', same(two, [`node/${poiA}`, `node/${poiB}`]) && same(three, [...two, `node/${poiC}`])
+      && same(less, [`node/${poiA}`, `node/${poiC}`]) && e.state === 'SelectedPOINode' && same(e.selected, [`node/${poiA}`]), JSON.stringify({ two, three, less, e }));
+    const wj = await makeWay([[700, 320], [900, 320]]);
+    const poiJ = await makePOI([800, 320], { amenity: 'waste_basket' });
+    await frame();
+    await click(await at(poiJ));
+    await key('j');
+    check('J adds a POI to the way under it, as in Potlatch 3', same(await wayNodes(wj.way), [wj.nodes[0], poiJ, wj.nodes[1]]), JSON.stringify(await wayNodes(wj.way)));
+    const merged = [];
+    for (const [shape, newerFirst] of [['first to last', false], ['last to first', false], ['last to last', true]]) {
+      const y0 = 380 + merged.length * 60;
+      const x = await makeWay([[650, y0], [750, y0]]);
+      const ends = { 'first to last': [[850, y0 + 40], x.nodes[0]], 'last to first': [x.nodes[1], [850, y0 + 40]], 'last to last': [[850, y0 + 40], x.nodes[1]] }[shape];
+      const y = await makeWay(ends);
+      await frame();
+      await p.evaluate(() => window.p4.controller.select([]));
+      const [one, other] = newerFirst ? [y, x] : [x, y];
+      await click(await between(...one.nodes));
+      await click(await between(...other.nodes), ['Control']);
+      await key('j');
+      merged.push([await wayNodes(x.way), await p.evaluate(w => window.p4.graph.ways.get(w).deleted, y.way), [...x.nodes, ...y.nodes]]);
+    }
+    check('J merges two selected ways joined first node to last node, last to first, or last to last, selected newer first, into the older way', same(merged.map(([n, d]) => [n.length, d]), [[3, true], [3, true], [3, true]])
+      && same(merged[0][0], [merged[0][2][2], merged[0][2][0], merged[0][2][1]]) && same(merged[1][0], [merged[1][2][0], merged[1][2][1], merged[1][2][3]])
+      && same(merged[2][0], [merged[2][2][0], merged[2][2][1], merged[2][2][2]]), JSON.stringify(merged));
+    await p.evaluate(() => window.p4.controller.select([]));
+    const poiD = await makePOI([450, 300], { amenity: 'bench' });
+    await frame();
+    const dragFrom = await at(poiD);
+    const startLL = await p.evaluate(n => [window.p4.graph.nodes.get(n).lat, window.p4.graph.nodes.get(n).lon], poiD);
+    const dragPOI = async escape => {
+      await click(dragFrom);
+      await p.mouse.down();
+      await new Promise(r => setTimeout(r, 350));
+      for (let i = 1; i <= 5; i++) await p.mouse.move(box.x + dragFrom.x + i * 8, box.y + dragFrom.y + i * 6);
+      if (escape) await key('Escape');
+      else await key('x');
+      await p.mouse.up();
+      await frame();
+      return p.evaluate(n => [window.p4.graph.nodes.get(n).lat, window.p4.graph.nodes.get(n).lon], poiD);
+    };
+    const undoDepth = () => p.evaluate(() => window.p4.undo.undoActions.length);
+    const depth0 = await undoDepth();
+    const escaped = await dragPOI(true);
+    const depth1 = await undoDepth();
+    const dropped = await dragPOI(false);
+    const droppedAt = await at(poiD);
+    await key('z');
+    check('dragging a selected POI moves it, ignoring other keys, Esc while dragging leaves it, and one Z moves it back', same(escaped, startLL) && depth1 === depth0 && Math.hypot(droppedAt.x - dragFrom.x - 40, droppedAt.y - dragFrom.y - 30) < 1
+      && !same(dropped, startLL) && same(await p.evaluate(n => [window.p4.graph.nodes.get(n).lat, window.p4.graph.nodes.get(n).lon], poiD), startLL), JSON.stringify({ escaped, depth0, depth1, droppedAt, dragFrom }));
+    await p.evaluate(() => window.p4.controller.select([]));
+    const d0 = { x: 650, y: 580 };
+    const d1 = { x: 750, y: 580 };
+    const d2 = { x: 850, y: 610 };
+    await click(d0);
+    await click(d1);
+    await new Promise(r => setTimeout(r, 1100));
+    const drawn = (await edit()).wayIds.at(-1);
+    await click(d1);
+    const kept = await wayNodes(drawn);
+    const stillDrawing = (await edit()).state;
+    await click(d2);
+    await click(d2);
+    e = await edit();
+    check('while drawing, a click on the end node after a second does nothing, and a double click on it ends the way', stillDrawing === 'DrawWay' && kept.length === 2 && e.state === 'SelectedWay' && (await wayNodes(drawn)).length === 3, JSON.stringify({ kept, stillDrawing, e }));
+    await p.evaluate(() => window.p4.controller.select([]));
+    const t0 = { x: 650, y: 650 };
+    await click(t0);
+    await click({ x: 760, y: 650 });
+    await key('r');
+    await hover({ x: 820, y: 670 });
+    await key('o');
+    const replacingEnd = (await edit()).state;
+    await click({ x: 820, y: 670 });
+    const tw = (await edit()).wayIds.at(-1);
+    const twNodes = await wayNodes(tw);
+    const end = await at(twNodes[1]);
+    check('R while drawing gives the way the tags of the way selected before, and O replaces its end node with one at the mouse', replacingEnd === 'DragWayNode' && twNodes.length === 2 && Math.hypot(end.x - 820, end.y - 670) < 1
+      && (await p.evaluate(w => window.p4.graph.ways.get(w).tags.highway, tw)) === 'path', JSON.stringify({ replacingEnd, twNodes, end }));
+    await p.evaluate(() => window.p4.controller.select([]));
+    await click(await between(wl.nodes[0], wl.nodes[1]));
+    await click(await at(wl.nodes[0]));
+    const atStart = (await edit()).state;
+    await click({ x: 200, y: 760 });
+    const prepended = await wayNodes(wl.way);
+    await key('Backspace');
+    e = await edit();
+    check('a click on the first node of the selected way draws on from it, and Backspace takes the new first node back', atStart === 'DrawWay' && prepended.length === 4 && prepended[0] < wl.nodes.at(-1)
+      && same(prepended.slice(1), wl.nodes) && e.state === 'DrawWay' && same(await wayNodes(wl.way), wl.nodes), JSON.stringify({ atStart, prepended, e }));
+    await key('Escape');
+    await p.evaluate(() => window.p4.controller.select([]));
+    const wo = await makeWay([[100, 300], [180, 300]]);
+    await frame();
+    await click({ x: 140, y: 250 });
+    await click(await between(...wo.nodes));
+    const wn = (await edit()).wayIds.at(-1);
+    const ownNodes = await wayNodes(wn);
+    await key('Escape');
+    check('while drawing, a click on another way adds a junction node to both', ownNodes.length === 2 && (await wayNodes(wo.way)).length === 3 && (await wayNodes(wo.way))[1] === ownNodes[1], JSON.stringify({ ownNodes, wo: await wayNodes(wo.way) }));
+    await p.evaluate(() => window.p4.controller.select([]));
+    const s0 = { x: 100, y: 400 };
+    const s1 = { x: 170, y: 400 };
+    const s2 = { x: 170, y: 480 };
+    await click(s0);
+    await click(s1);
+    await click(s2);
+    const selfWay = (await edit()).wayIds.at(-1);
+    await hover(s0);
+    await click({ x: 135, y: 400 });
+    const selfNodes = await wayNodes(selfWay);
+    await key('Escape');
+    check('while drawing, a click on the way being drawn adds a node to it there and draws on to it', selfNodes.length === 5 && selfNodes[1] === selfNodes[4], JSON.stringify(selfNodes));
+    await p.evaluate(() => window.p4.controller.select([]));
+    const q = await makeWay([[60, 520], [160, 520], [160, 640], [60, 640]], { building: 'yes' });
+    await p.evaluate(([w, n]) => window.p4.graph.ways.get(w).appendNode(window.p4.graph.nodes.get(n), window.p4.undo.addAction), [q.way, q.nodes[0]]);
+    await frame();
+    /** Draw from node `from` of the building to node `to`, press F `follows` times, and return the drawn way's nodes as indexes of the building's nodes. */
+    const follow = async (from, to, follows) => {
+      await p.evaluate(() => window.p4.controller.select([]));
+      await click(await between(q.nodes[0], q.nodes[1]));
+      await click(await at(q.nodes[from]), ['Shift']);
+      await click(await at(q.nodes[to]));
+      for (let i = 0; i < follows; i++) await key('f');
+      const drawn = await wayNodes((await edit()).wayIds.at(-1));
+      await key('Escape');
+      await key('Delete', true);
+      return drawn.map(n => q.nodes.indexOf(n));
+    };
+    const backwards = await follow(2, 1, 2);
+    const skipping = await follow(0, 2, 1);
+    const skippingBack = await follow(2, 0, 1);
+    check('F follows the closed way back past its first node, and on from two of its nodes that are not next to each other, in either direction', same(backwards, [2, 1, 0, 3]) && same(skipping, [0, 2, 3]) && same(skippingBack, [2, 0, 3]),
+      JSON.stringify({ backwards, skipping, skippingBack }));
+    await p.evaluate(([w, r]) => window.p4.controller.select([window.p4.graph.ways.get(w), window.p4.graph.relations.get(r)]), [wa.way, route]);
+    await frame();
+    check('the sidebar says when several objects including a relation are selected, as in Potlatch 3', (await p.$eval('#sidebar', el => el.textContent)).includes('You have selected multiple items.'));
+    await p.evaluate(() => { window.p4.controller.select([]); document.activeElement?.blur?.(); });
+    const zoomBefore = await p.evaluate(() => window.p4.view.zoom);
+    await key('PageDown');
+    await new Promise(r => setTimeout(r, 600));
+    check('Page Down zooms out', (await p.evaluate(() => window.p4.view.zoom)) < zoomBefore);
+    await p.close();
+  }
 
   /** Open the Jerusalem data centred on what `find` returns from the data: { lat, lon, ... }. */
   const openFound = async find => {
@@ -1464,7 +1738,7 @@ try {
   await p.close();
 
   /** A mock OSM server for saving: it logs in, opens changesets and answers uploads from `uploads`, then with a diffResult. */
-  const osm = { calls: [], uploads: [], nextChangeset: 101, ways: {} };
+  const osm = { calls: [], uploads: [], creates: [], closeFails: false, nextChangeset: 101, ways: {} };
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PUT' };
   const saveApi = (request, url) => {
     if (request.method() === 'OPTIONS') return { status: 204, headers: cors };
@@ -1475,10 +1749,14 @@ try {
       return { status, contentType, headers: cors, body };
     };
     if (path === '/oauth2/token') return reply(JSON.stringify({ access_token: 'tok', token_type: 'Bearer' }), 200, 'application/json');
-    if (path === 'changeset/create') return reply(String(osm.nextChangeset++));
-    if (/^changeset\/\d+\/close$/.test(path)) return reply('');
+    if (path === 'changeset/create') {
+      const failure = osm.creates.shift();
+      return failure ? reply(failure.body, failure.status) : reply(String(osm.nextChangeset++));
+    }
+    if (/^changeset\/\d+\/close$/.test(path)) return osm.closeFails ? reply('Database offline', 500) : reply('');
     if (/^changeset\/\d+\/upload$/.test(path)) {
       const next = osm.uploads.shift();
+      if (next?.noCors) return { status: 200, contentType: 'text/xml', body: '' };
       if (next?.status) return reply(next.body, next.status);
       const results = [...call.body.matchAll(/<(node|way|relation) id="(-?\d+)" version="(\d+)"[^>]*?(\/?)>/g)].map(([, type, id, version, root]) => {
         const deleted = root === '/' && !call.body.includes(`<create><${type} id="${id}"`);
@@ -1639,7 +1917,86 @@ try {
   await sKey('s');
   await waitFor(async () => (await dialogText()).includes('Save Changes'));
   check('the remembered answer is used without asking', calls('changeset/104/close').length === 1);
-  await clickDialog('Cancel');
+  /** Store the login again, as a new login would. */
+  const relogin = () => sp.evaluate(() => {
+    localStorage.setItem('potlatch4.token.live', 'tok');
+    window.p4.saveManager.host.loginChanged();
+  });
+  const clickLink = async label => {
+    await (await sp.evaluateHandle(l => [...document.querySelectorAll('dialog[open] a')].find(a => a.textContent === l), label)).asElement().click();
+    await sTick();
+  };
+  const tagRows = () => sp.$$eval('dialog[open] .sd-tags tbody tr', rows => rows.map(r => [...r.querySelectorAll('input')].map(i => (i.readOnly ? `(${i.value})` : i.value)).join('=')));
+  await clickLink('Advanced');
+  const fixedTags = await tagRows();
+  await sp.click('dialog[open] .sd-tags tbody input');
+  await clickLink('Delete');
+  const keptFixed = await tagRows();
+  await clickLink('Add');
+  const newRow = await sp.evaluate(() => [document.activeElement.value, document.activeElement.selectionEnd - document.activeElement.selectionStart]);
+  await sp.keyboard.type('source');
+  await sp.keyboard.press('Tab');
+  await sp.keyboard.type('survey');
+  await sp.keyboard.press('Tab');
+  await clickLink('Add');
+  await sp.keyboard.type('created_by');
+  await sp.keyboard.press('Tab');
+  const fixedKeyRefused = await tagRows();
+  await clickLink('Delete');
+  const edited = await tagRows();
+  check('the Advanced tab lists the changeset tags, keeps Potlatch 4\'s own fixed, and adds and deletes others, as in Potlatch 3', fixedTags.length === 2 && fixedTags[0] === '(created_by)=(Potlatch 4)' && /^\(version\)=\(\d+\.\d+\.\d+\)$/.test(fixedTags[1])
+    && keptFixed.join() === fixedTags.join() && JSON.stringify(newRow) === '["(new key)",9]' && fixedKeyRefused.at(-1) === '(new key)=(new value)'
+    && edited.join() === `${fixedTags.join()},source=survey`, JSON.stringify({ fixedTags, keptFixed, newRow, fixedKeyRefused, edited }));
+  osm.creates.push({ status: 500, body: 'Database offline' });
+  await clickDialog('Save >');
+  await waitFor(async () => (await dialogText()).includes('Error creating changeset'));
+  check('a changeset that cannot be created says why, and the changeset had the added tag', (await dialogText()).includes('Error creating changeset: Database offline')
+    && calls('changeset/create').at(-1).body.includes('<tag k="source" v="survey"/>'), await dialogText());
+  await clickDialog('Close');
+  osm.creates.push({ status: 401, body: 'Unauthorized' });
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('Save Changes'));
+  await clickDialog('Save >');
+  await waitFor(async () => (await dialogText()).includes('expired'));
+  check('an expired login when creating the changeset is forgotten, and saving again logs in', (await dialogText()).includes('Your login has expired. Save again to log in.')
+    && await sp.evaluate(() => localStorage.getItem('potlatch4.token.live')) === null && await sp.$eval('#logout', el => el.disabled), await dialogText());
+  await clickDialog('Close');
+  await relogin();
+  osm.uploads.push({ noCors: true });
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('Save Changes'));
+  await clickDialog('Save >');
+  await waitFor(async () => (await dialogText()).includes("Couldn't upload"));
+  check('an upload that does not reach the server says why', (await dialogText()).includes("Couldn't upload data: Failed to fetch"), await dialogText());
+  await clickDialog('Close');
+  osm.uploads.push({ status: 401, body: 'Unauthorized' });
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('expired'));
+  check('an expired login when uploading into the open changeset is forgotten', (await dialogText()).includes('Your login has expired. Save again to log in.')
+    && await sp.evaluate(() => localStorage.getItem('potlatch4.token.live')) === null, await dialogText());
+  await clickDialog('Close');
+  await relogin();
+  const savedBench = 5000 - bench;
+  await sp.evaluate(n => window.p4.graph.nodes.get(n).setTag('backrest', 'yes', window.p4.undo.addAction), savedBench);
+  osm.uploads.push({ status: 410, body: `The node with the id ${savedBench} has already been deleted` });
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('already been deleted'));
+  await clickDialog('Yes');
+  await waitFor(async () => (await sStatus()) === 'Changes successfully saved');
+  check('Yes to an object already deleted by someone else forgets it and saves the rest', !(await sp.evaluate(n => window.p4.graph.nodes.has(n), savedBench))
+    && !calls('changeset/105/upload').at(-1).body.includes(`id="${savedBench}"`) && calls('changeset/105/upload').at(-1).body.includes(`version="0" changeset="105" lat="31.777"`),
+    calls('changeset/105/upload').at(-1)?.body);
+  await sp.evaluate(() => window.p4.graph.createNode({ amenity: 'bench' }, 28, 34.9, window.p4.undo.addAction));
+  osm.closeFails = true;
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('Save Changes'));
+  const closeFailed = await sStatus();
+  osm.closeFails = false;
+  await clickDialog('Save >');
+  await waitFor(async () => (await sStatus()) === 'Changes successfully saved');
+  check('a changeset that cannot be closed says so, and the save goes on in a new one', closeFailed === "Couldn't close changeset" && calls('changeset/105/close').length === 1
+    && calls('changeset/106/upload').length === 1, closeFailed);
+  await tagWay(residential, 'surface', 'sand');
   await sp.click('#options');
   await sp.click('#forget-answers');
   check('Forget remembered answers clears it', await sp.evaluate(() => localStorage.getItem('potlatch4.afar_answer')) === null);
@@ -1648,13 +2005,34 @@ try {
   check('changing the server with unsaved changes asks first, and Cancel keeps it', await sp.$eval('#server', el => el.value) === 'live');
   await sp.click('#logout');
   check('Log out forgets the token', await sp.evaluate(() => localStorage.getItem('potlatch4.token.live')) === null && await sp.$eval('#logout', el => el.disabled));
-  await sp.evaluate(() => { localStorage.setItem('potlatch4.server', 'dev'); location.reload(); });
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('a long way away'));
+  await clickDialog('Yes');
+  await waitFor(async () => (await dialogText()).includes('Log in to'));
+  const changesetBeforeLogin = await sp.evaluate(() => window.p4.uploader.changeset);
+  await sp.keyboard.press('Escape');
+  await sTick();
+  check('Yes to a new changeset without a login drops the open one, and closing the login dialog cancels the save', changesetBeforeLogin === null
+    && (await dialogText()) === '' && calls('changeset/106/close').length === 0, await dialogText());
+  await sKey('s');
+  await waitFor(async () => (await dialogText()).includes('Log in to'));
+  const deniedState = new URL(await sp.evaluate(() => window.loginUrl)).searchParams.get('state');
+  const denied = await browser.newPage();
+  await denied.goto(`http://localhost:1422/land.html?error=access_denied&error_description=${encodeURIComponent('The resource owner denied the request.')}&state=${deniedState}`).catch(() => {});
+  check('a login refused on the OSM page is reported with the reason it gives', await waitFor(async () => (await sStatus()) === 'The resource owner denied the request.') && (await dialogText()) === '', await sStatus());
+  if (!denied.isClosed()) await denied.close();
+  await sp.evaluate(() => { window.open = () => null; });
+  await sKey('s');
+  check('a login window blocked by the browser is reported', await waitFor(async () => (await sStatus()) === 'The login window was blocked by the browser.'), await sStatus());
+  await keepCoverage(sp);
+  sp.once('dialog', d => d.accept());
+  await Promise.all([sp.waitForNavigation(), sp.select('#server', 'dev')]);
   await sp.waitForFunction(() => window.p4);
   await sp.evaluate(() => window.p4.ready());
   await settle(sp);
   const badgeText = await sp.$eval('#server-badge', el => (el.hidden ? '' : el.textContent));
   const devHosts = new Set(osm.calls.map(c => c.host));
-  check('the dev server shows on the toolbar', badgeText === 'OpenStreetMap dev server' && await sp.$eval('#server', el => el.value) === 'dev', JSON.stringify([badgeText, ...devHosts]));
+  check('OK to changing the server reloads the page with the dev server, which shows on the toolbar', badgeText === 'OpenStreetMap dev server' && await sp.$eval('#server', el => el.value) === 'dev', JSON.stringify([badgeText, ...devHosts]));
   await sp.evaluate(() => localStorage.clear());
   await sp.close();
 
@@ -1665,6 +2043,45 @@ try {
   check('a change to the address after loading moves the map, switches the background and selects the object, as in iD', followed.center.join() === '35.2170,31.7780'
     && followed.zoom === 17 && followed.bg === 'bing' && followed.sel.join() === String(residential), JSON.stringify(followed));
   await hp.close();
+  const { p: qp } = await open(`?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165&select=way/${residential}`);
+  check('select= in the address selects the object', await qp.evaluate(w => window.p4.controller.state.selection[0]?.id === w, residential));
+  const dragDivider = async x => {
+    const divider = await (await qp.$('#divider')).boundingBox();
+    await qp.mouse.move(divider.x + divider.width / 2, divider.y + 100);
+    await qp.mouse.down();
+    await qp.mouse.move(x, divider.y + 120, { steps: 4 });
+    await qp.mouse.up();
+    return qp.$eval('#sidebar', el => el.getBoundingClientRect().width);
+  };
+  const widened = await dragDivider(500);
+  const narrowest = await dragDivider(20);
+  check('dragging the divider resizes the sidebar, down to 120 pixels', widened === 500 && narrowest === 120, `${widened}, ${narrowest}`);
+  await qp.close();
+  const { p: pp } = await open('?bg=none&zoom=18&lat=31.7770&lon=35.2165');
+  const far = await pp.evaluate(() => {
+    const elements = [{ type: 'node', id: 9e9, lat: 10, lon: 10, version: 1 }, { type: 'node', id: 9e9 + 1, lat: 10.001, lon: 10, version: 1 }];
+    for (let i = 0; i < 3000; i++) elements.push({ type: 'way', id: 9e9 + i, version: 1, nodes: [9e9, 9e9 + 1] });
+    window.p4.graph.loadJSON({ elements });
+    window.p4.controller.select([window.p4.graph.ways.get(9e9)]);
+    return window.p4.graph.ways.size;
+  });
+  await pp.evaluate(() => window.p4.view.map.panBy([100, 0], { animate: false }));
+  await settle(pp);
+  const purged = await pp.evaluate(() => ({ ways: window.p4.graph.ways.size, kept: window.p4.graph.ways.has(9e9), other: window.p4.graph.ways.has(9e9 + 1), here: window.p4.graph.ways.has(4719645) }));
+  check('with more than 3000 ways loaded, moving the map forgets the ways out of view, except the selected one', far > 3000 && purged.kept && !purged.other && purged.here && purged.ways < 200, JSON.stringify({ far, purged }));
+  await pp.close();
+  const failing = (request, url) => (url.pathname.endsWith('/map.json') || url.hostname === 'osmlab.github.io'
+    ? { status: 500, contentType: 'text/plain', headers: { 'Access-Control-Allow-Origin': '*' }, body: 'Server down' } : undefined);
+  const { p: fp1 } = await open('?bg=none&zoom=18&lat=31.7770&lon=35.2165', failing);
+  const failedLoad = await fp1.$eval('#status', el => el.textContent);
+  const builtIn = await fp1.$$eval('#background option', options => options.map(o => o.value));
+  check('a download that fails says so in the status bar, and without the imagery index the background menu has the built-in sources', failedLoad === 'Load failed: OSM API 500: Server down'
+    && builtIn[0] === 'none' && builtIn.includes('osm') && !builtIn.includes('EsriWorldImagery'), `${failedLoad}; ${builtIn.join(', ')}`);
+  await fp1.close();
+  const { p: ap, requests: aRequests } = await open('?bg=none&zoom=17&lat=0&lon=179.9995');
+  const boxes = aRequests.filter(r => r.startsWith('map.json')).map(r => new URLSearchParams(r.split('?')[1]).get('bbox').split(',').map(Number));
+  check('a view across the antimeridian downloads the parts on both sides of it', boxes.length === 2 && boxes.some(b => b[0] > 179.99 && b[2] === 180) && boxes.some(b => b[0] === -180 && b[2] < -179.99), JSON.stringify(boxes));
+  await ap.close();
   /** The whole text of a page opened after `init` runs in it. */
   const startupMessage = async init => {
     const page = await browser.newPage();
@@ -1683,13 +2100,18 @@ try {
   check('without WebGL 2, the page shows only a message that Potlatch 4 needs it', noWebGL === "Potlatch 4 needs WebGL 2, which this browser doesn't support or has turned off.", noWebGL);
   const fp = await browser.newPage();
   await fp.setRequestInterception(true);
-  fp.on('request', request => (request.url().endsWith('/map_features/roads.xml') ? request.respond({ status: 404, body: 'Not found' }) : request.continue()));
+  fp.on('request', request => (/\/(map_features\/roads\.xml|stylesheets\/wireframe\.css)$/.test(request.url()) ? request.respond({ status: 404, body: 'Not found' }) : request.continue()));
   await fp.goto('http://localhost:1422/?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
   const failedStatus = await fp.waitForFunction(() => document.getElementById('status').textContent.includes('Map features'), { timeout: 10000 }).then(() => fp.$eval('#status', el => el.textContent)).catch(() => '');
   await fp.evaluate(() => window.p4.controller.onAlert('Next message'));
   const laterStatus = await fp.$eval('#status', el => el.textContent);
   check('a map features file that fails to load is named in the status bar, and stays there', failedStatus.startsWith('Map features failed to load: map_features/roads.xml: HTTP 404')
     && laterStatus === 'Map features failed to load: map_features/roads.xml: HTTP 404 | Next message', `${failedStatus}; then ${laterStatus}`);
+  const ruleset = await fp.waitForFunction(() => window.p4.renderer.ruleset?.choosers.length > 0 && window.p4.renderer.ruleset);
+  await fp.select('#stylesheet', 'stylesheets/wireframe.css');
+  const styleStatus = await fp.waitForFunction(() => document.getElementById('status').textContent.includes('Stylesheet'), { timeout: 10000 }).then(() => fp.$eval('#status', el => el.textContent)).catch(() => '');
+  check('a stylesheet that fails to load is named in the status bar, and the map keeps its stylesheet', styleStatus.startsWith('Stylesheet failed to load: stylesheets/wireframe.css: HTTP 404 | Map features failed to load')
+    && await fp.evaluate(r => window.p4.renderer.ruleset === r, ruleset), styleStatus);
   await fp.close();
 } finally {
   if (process.env.COVERAGE) {

@@ -93,4 +93,9 @@ describe('imagery index', () => {
     const topo = parseIndex(index).find(b => b.id === 'OpenTopoMap')!;
     expect(availableBackgrounds([...BACKGROUNDS, topo], jerusalem, topo)).toContain(topo);
   });
+
+  it('serves a {-y} template as TMS, with a tile URL for each {switch:} server', () => {
+    const bg = { id: 'x', name: 'X', type: 'tms' as const, url: 'https://{switch:a,b}.example.org/{zoom}/{x}/{-y}.png' };
+    expect(rasterTiles(bg)).toEqual({ tiles: ['https://a.example.org/{z}/{x}/{y}.png', 'https://b.example.org/{z}/{x}/{y}.png'], scheme: 'tms' });
+  });
 });
