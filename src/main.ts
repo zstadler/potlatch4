@@ -8,6 +8,7 @@ import { UndoStack } from './osm/actions';
 import { Box, FetchSet } from './osm/fetchset';
 import { Entity, Graph, Node, Relation, Way } from './osm/model';
 import { Uploader } from './osm/save';
+import { loadMapFeatures } from './presets/mapfeatures';
 import { Renderer } from './render/renderer';
 import { AFAR_STORE, SaveManager } from './ui/savedialog';
 import { TagViewer } from './ui/tagviewer';
@@ -79,6 +80,7 @@ const view = new MapView(document.getElementById('map')!, renderer, {
 let fetchSet = new FetchSet();
 let pending = 0;
 let styleError = '';
+let featuresError = '';
 let lastStatus = '';
 /** Relations downloaded whole, so that they are not fetched again. */
 const completed = new Set<number>();
@@ -102,10 +104,10 @@ function unsupported(): string | null {
   return null;
 }
 
-/** Show a status message, after any stylesheet error so that it stays visible. */
+/** Show a status message, after any stylesheet or map features error so that it stays visible. */
 function status(text: string): void {
   lastStatus = text;
-  statusEl.textContent = styleError ? `${styleError} | ${text}` : text;
+  statusEl.textContent = [styleError, featuresError, text].filter(Boolean).join(' | ');
 }
 
 /** Show whether the user must zoom in to download, or downloads are pending, as Potlatch 3 does. */
@@ -113,7 +115,7 @@ function dataStatus(): void {
   status(pending > 0 ? 'Downloading...' : view.zoom < MIN_DATA_ZOOM ? 'Zoom in to download' : '');
 }
 
-/** Fetch a stylesheet file, failing on HTTP errors rather than parsing an error page. */
+/** Fetch a stylesheet or map features file, failing on HTTP errors rather than parsing an error page. */
 async function fetchText(url: string): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
@@ -366,6 +368,10 @@ const controller = new EditController(graph, undo, renderer, {
 const tagViewer = new TagViewer(sidebar, undo, graph);
 tagViewer.onSelect = sel => controller.select(sel);
 tagViewer.loadRelation = id => loadEntity('relation', id);
+loadMapFeatures('map_features.xml', fetchText).then(mapFeatures => tagViewer.setMapFeatures(mapFeatures), e => {
+  featuresError = `Map features failed to load: ${(e as Error).message}`;
+  status(lastStatus);
+});
 controller.onSelectionChange = sel => {
   tagViewer.setEntity(sel);
   updateHash();

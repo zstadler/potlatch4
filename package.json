@@ -20,6 +20,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
+    "@xmldom/xmldom": "^0.9.12",
     "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",
     "puppeteer-core": "^26.3.0",

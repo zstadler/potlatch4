@@ -1,12 +1,16 @@
 import { CompositeUndoableAction, type Perform, type UndoStack } from '../osm/actions';
 import { DIFFERENT, EntityCollection } from '../osm/collection';
 import { Node as OsmNode, Relation, Way, type Entity, type Graph, type Member } from '../osm/model';
+import { escapeHTML, type MapFeatures } from '../presets/mapfeatures';
 
 /** The text of a new tag row before it is edited (Potlatch 3 TagGrid.addNewTag). */
 const NEW_KEY = '(new tag)';
 const NEW_VALUE = '(new value)';
 /** Potlatch 3 limits keys and values to 255 characters. */
 const MAX_CHARS = 255;
+/** Keys that say what an object is rather than what it is like (Potlatch 3 TagViewer.nounKeys). */
+const NOUN_KEYS = ['amenity', 'barrier', 'boundary', 'building', 'construction', 'highway', 'historic', 'landuse', 'leisure',
+  'man_made', 'natural', 'office', 'place', 'power', 'railway', 'service', 'shop', 'tourism', 'traffic_calming', 'waterway'];
 
 type Tab = 'simple' | 'advanced' | 'members';
 /** A row of the relations grid: the membership at `index`, or for several objects, -1 (Potlatch 3 getRelationMemberships). */
@@ -15,7 +19,7 @@ type Membership = { relation: Relation; index: number; role: string; universal: 
 /**
  * The tag panel: Simple, Advanced and, for a relation, Members tabs for one object, the tag and relation grids for
  * several nodes and ways, and the object's id with a menu of related objects (Potlatch 3 TagViewer and TagGrid).
- * Preset forms for the Simple tab come in a later version.
+ * The Simple tab shows the object's feature from the map features file.
  */
 export class TagViewer {
   /** Select objects on the map. */
@@ -42,6 +46,7 @@ export class TagViewer {
   private selectedMembership: string | null = null;
   /** The open relation editor, which follows changes too. */
   private editor: { dialog: HTMLDialogElement; viewer: TagViewer; relation: Relation } | null = null;
+  private mapFeatures: MapFeatures | null = null;
 
   /** Build the panel in `root`, for objects of `graph`. */
   constructor(root: HTMLElement, undo: UndoStack, graph: Graph) {
@@ -85,6 +90,13 @@ export class TagViewer {
     else this.editor?.viewer.refresh();
   }
 
+  /** Use the features of the map features file, once loaded. */
+  setMapFeatures(mapFeatures: MapFeatures): void {
+    this.mapFeatures = mapFeatures;
+    this.render();
+    this.editor?.viewer.setMapFeatures(mapFeatures);
+  }
+
   /** Switch between the Simple and Advanced tabs, to Advanced only when an object is shown (Potlatch 3 togglePanel). */
   togglePanel(): void {
     if (this.tab === 'simple' && this.shown) this.tab = 'advanced';
@@ -123,7 +135,7 @@ export class TagViewer {
     if (this.tab === 'members' && !(shown instanceof Relation)) this.tab = 'advanced';
     const content = element('div', 'tv-content');
     if (!multiple && this.tab === 'simple') {
-      content.append(element('p', 'tv-help', 'Preset forms will be available in a later version. Use the Advanced tab to edit tags.'));
+      content.append(this.featureHeader(shown), element('p', 'tv-help', 'Preset forms will be available in a later version. Use the Advanced tab to edit tags.'));
     } else if (this.tab === 'members' && shown instanceof Relation) {
       content.append(this.membersGrid(shown));
     } else {
@@ -418,6 +430,7 @@ export class TagViewer {
     const viewer = new TagViewer(root, this.undo, this.graph);
     viewer.onSelect = this.onSelect;
     viewer.loadRelation = this.loadRelation;
+    viewer.mapFeatures = this.mapFeatures;
     viewer.setEntity([relation]);
     const editor = { dialog, viewer, relation };
     this.editor = editor;
@@ -425,6 +438,70 @@ export class TagViewer {
       editor.viewer.editor?.dialog.close();
       if (this.editor === editor) this.editor = null;
     });
+  }
+
+  /**
+   * The feature's icon and details, name and help link, or for an object without a feature, a summary of its tags and
+   * relations (Potlatch 3 TagViewer.updateCategoryImageAndText).
+   */
+  private featureHeader(entity: Entity): HTMLElement {
+    const feature = this.mapFeatures?.findMatchingFeature(entity) ?? null;
+    const icon = element('div', 'tv-feature-icon');
+    const details = element('div', 'tv-feature-details');
+    const name = element('div', 'tv-feature-name', feature?.name ?? 'unknown');
+    const header = element('div', 'tv-feature', element('div', 'tv-feature-row', icon, details), element('div', 'tv-feature-row', name));
+    if (feature) {
+      if (feature.image) icon.append(Object.assign(document.createElement('img'), { src: feature.image, alt: '' }));
+      details.innerHTML = feature.htmlDetails(entity).replace(/<font size="(\d+)pt">/g, '<span style="font-size: $1px">').replace(/<\/font>/g, '</span>');
+      const help = feature.helpURL;
+      if (help) {
+        const a = Object.assign(document.createElement('a'), { href: help, target: 'potlatch_help', className: 'tv-feature-help', title: 'Help' });
+        a.append(Object.assign(document.createElement('img'), { src: 'embedded/information.svg', alt: 'Help' }));
+        name.after(a);
+      }
+    } else if (entity.hasTags() || entity.parentRelations.length > 0) {
+      details.innerHTML = '<b>Not recognised</b><br><span style="font-size: 10px">Try looking at the tags under the advanced properties</span>';
+      header.append(this.tagSummary(entity));
+    } else {
+      details.innerHTML = `<b>No tags set</b><br><span style="font-size: 10px">Please use the menu below to define what this ${entity.type} is</span>`;
+    }
+    return header;
+  }
+
+  /** A summary of an object's tags and relations, with a link to the Advanced tab (Potlatch 3 TagViewer.tagSummary). */
+  private tagSummary(entity: Entity): HTMLElement {
+    const tags = { ...entity.tags };
+    let count = Object.keys(tags).length;
+    const parts: string[] = [];
+    if (tags.name) {
+      parts.push(`<b>${escapeHTML(tags.name)}</b>`);
+      delete tags.name;
+      count--;
+    }
+    for (const k of Object.keys(tags)) {
+      if (NOUN_KEYS.includes(k)) {
+        parts.push(`<b>${escapeHTML(k)}</b>=${escapeHTML(tags[k])}`);
+        count--;
+      }
+    }
+    let summary = 'none';
+    if (parts.length > 0) {
+      if (count === 1) parts.push('and 1 other tag');
+      else if (count > 1) parts.push(`and ${count} other tags`);
+      summary = parts.join('; ');
+    } else if (count > 0) {
+      summary = escapeHTML(Object.entries(entity.tags).map(([k, v]) => `${k}=${v}`).join('; '));
+    }
+    const relations = entity.parentRelations.map(rel => {
+      const t = rel.tags;
+      if (t.type && t.name) return `<b>${escapeHTML(t.type)}</b> (${escapeHTML(t.name)})`;
+      return t.type ? `<b>${escapeHTML(t.type)}</b>` : escapeHTML(t.name || t.ref || 'unknown');
+    });
+    const p = element('p', 'tv-feature-summary');
+    p.innerHTML = `Tags: ${summary}${relations.length > 0 ? `<br>Relations: ${relations.join('; ')}` : ''} `;
+    const edit = link('edit', () => this.togglePanel());
+    p.append(element('b', '', '(', edit, ')'));
+    return p;
   }
 
   /** The Simple and Advanced links below the tabs (Potlatch 3 LinkBar). */

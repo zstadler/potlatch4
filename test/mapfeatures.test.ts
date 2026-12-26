@@ -1,0 +1,132 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { Graph, Node, Way } from '../src/osm/model';
+import { loadMapFeatures, MapFeatures } from '../src/presets/mapfeatures';
+
+Object.assign(globalThis, { DOMParser, XMLSerializer });
+
+/** Read a file from public/, as the app fetches it. */
+async function readPublic(url: string): Promise<string> {
+  return readFileSync(new URL(`../public/${url}`, import.meta.url), 'utf8');
+}
+
+/** Map features from a string, with `files` to include. */
+async function parse(xml: string, files: Record<string, string> = {}): Promise<MapFeatures> {
+  return loadMapFeatures('root.xml', async url => (url === 'root.xml' ? xml : files[url]));
+}
+
+/** A node with tags. */
+function node(tags: Record<string, string>): Node {
+  return new Node(-1, 0, 0, tags);
+}
+
+describe('The map features file (Potlatch 3 map_features.xml)', () => {
+  let mf: MapFeatures;
+  beforeAll(async () => {
+    mf = await loadMapFeatures('map_features.xml', readPublic);
+  });
+
+  it('loads the main file and the files it includes', () => {
+    expect(mf.features).toHaveLength(244);
+    expect(mf.features[0].name).toBe('Motorway');
+    expect(mf.features.some(f => f.name === 'Fire station')).toBe(true);
+  });
+
+  it('has every icon it names', () => {
+    const images = mf.features.map(f => f.image).filter(i => i !== null);
+    expect(images.length).toBeGreaterThan(100);
+    for (const image of images) expect(existsSync(new URL(`../public/${image}`, import.meta.url)), image!).toBe(true);
+  });
+
+  it('matches each feature to an object with its tags and parents, unless an earlier feature matches it first', () => {
+    const earlier: string[] = [];
+    for (const f of mf.features) {
+      const entity = node(Object.fromEntries(f.tags.map(t => [t.k, t.v === '*' ? 'yes' : t.v])));
+      for (const w of f.withins) for (let i = 0; i < (w.minimum || 1); i++) entity.parents.add(new Way(-10 - i, { [w.k]: w.v ?? 'yes' }));
+      expect(f.matches(entity), f.name!).toBe(true);
+      const found = mf.findMatchingFeature(entity)!;
+      if (found !== f) earlier.push(`${f.name}: ${found.name}`);
+    }
+    expect(earlier).toEqual(['Railway spur: Railway line', 'Railway siding: Railway line', 'Aerodrome: Airport', 'Bus station: Bus station',
+      'School: School', 'Supermarket: Supermarket', 'Place of worship: Place of Worship', 'Hospital: Hospital', 'Museum: Museum', 'Zoo: Zoo']);
+  });
+
+  it('recognises nothing in an object without tags', () => {
+    expect(mf.findMatchingFeature(node({}))).toBeNull();
+  });
+});
+
+describe('Map features (Potlatch 3 MapFeatures and Feature)', () => {
+  it('puts included files in place of their include elements, in order', async () => {
+    const mf = await parse('<mapFeatures><feature name="A"/><include file="b.xml"/><feature name="D"/></mapFeatures>',
+      { 'b.xml': '<featureGroup><feature name="B"/><include file="c.xml"/></featureGroup>', 'c.xml': '<feature name="C"/>' });
+    expect(mf.features.map(f => f.name)).toEqual(['A', 'B', 'C', 'D']);
+  });
+
+  it('fails on a file that is not XML', async () => {
+    await expect(parse('<mapFeatures><feature></mapFeatures>')).rejects.toThrow();
+  });
+
+  it('matches values, "*", and vmatch as "*" or a whole-value regular expression', async () => {
+    const mf = await parse(`<mapFeatures>
+      <feature name="Route"><tag k="type" v="route"/><tag k="route" v="hiking" vmatch="hiking|foot"/></feature>
+      <feature name="Any"><tag k="barrier" v="wall" vmatch="*"/></feature>
+      <feature name="Named"><tag k="name" v="*"/></feature></mapFeatures>`);
+    const name = (tags: Record<string, string>) => mf.findMatchingFeature(node(tags))?.name ?? null;
+    expect(name({ type: 'route', route: 'foot' })).toBe('Route');
+    expect(name({ type: 'route', route: 'hiking' })).toBe('Route');
+    expect(name({ type: 'route', route: 'hikingx' })).toBeNull();
+    expect(name({ type: 'route', route: 'xfoot' })).toBeNull();
+    expect(name({ barrier: 'fence' })).toBe('Any');
+    expect(name({ name: 'A' })).toBe('Named');
+    expect(name({ type: 'route' })).toBeNull();
+  });
+
+  it('counts the parents a feature needs within, by type, key, value and role', async () => {
+    const mf = await parse(`<mapFeatures>
+      <feature name="Intersection"><within entity="way" k="highway" minimum="2"/></feature>
+      <feature name="Crossing"><tag k="highway" v="crossing"/><within entity="way" k="highway"/></feature>
+      <feature name="Stop"><tag k="public_transport" v="stop_position"/><within entity="relation" k="type" v="route" role="stop"/></feature>
+    </mapFeatures>`);
+    const g = new Graph();
+    const crossing = node({ highway: 'crossing' });
+    expect(mf.findMatchingFeature(crossing)).toBeNull();
+    crossing.parents.add(new Way(-2, { railway: 'rail' }));
+    expect(mf.findMatchingFeature(crossing)).toBeNull();
+    crossing.parents.add(new Way(-3, { highway: 'path' }));
+    expect(mf.findMatchingFeature(crossing)?.name).toBe('Crossing');
+    crossing.parents.add(new Way(-4, { highway: 'path' }));
+    expect(mf.findMatchingFeature(crossing)?.name).toBe('Intersection');
+
+    const stop = node({ public_transport: 'stop_position' });
+    const other = g.createRelation({ type: 'route_master' }, [{ type: 'node', ref: -1, role: 'stop' }], () => {});
+    const platform = g.createRelation({ type: 'route' }, [{ type: 'node', ref: -1, role: 'platform' }], () => {});
+    const route = g.createRelation({ type: 'route' }, [{ type: 'node', ref: -1, role: 'stop' }], () => {});
+    stop.parents.add(other);
+    stop.parents.add(platform);
+    expect(mf.findMatchingFeature(stop)).toBeNull();
+    stop.parents.add(route);
+    expect(mf.findMatchingFeature(stop)?.name).toBe('Stop');
+  });
+
+  it('fills in the icon text with the first key with a value, escaped, and leaves out an empty "()"', async () => {
+    const mf = await parse(`<mapFeatures><feature name="Station"><icon image="features/a.png">
+      <font size="14pt"><b>\${name|operator}</b></font> (\${ref})<br/>\${missing}</icon></feature></mapFeatures>`);
+    const f = mf.features[0];
+    const html = (tags: Record<string, string>) => f.htmlDetails(node(tags)).replace(/\s+/g, ' ').trim();
+    expect(html({ operator: 'A & B' })).toBe('<font size="14pt"><b>A &amp; B</b></font> <br/>');
+    expect(html({ name: '<i>N</i>', operator: 'O', ref: '7' })).toBe('<font size="14pt"><b>&lt;i&gt;N&lt;/i&gt;</b></font> (7)<br/>');
+    expect(f.image).toBe('features/a.png');
+  });
+
+  it('gives the help page, or the wiki page of the first tag', async () => {
+    const mf = await parse(`<mapFeatures>
+      <feature name="A"><help>https://example.com/a</help><tag k="amenity" v="cafe"/></feature>
+      <feature name="B"><tag k="amenity" v="cafe"/></feature>
+      <feature name="C"><tag k="name" v="*"/></feature>
+      <feature name="D"/></mapFeatures>`);
+    expect(mf.features.map(f => f.helpURL)).toEqual(['https://example.com/a', 'https://wiki.openstreetmap.org/wiki/Tag:amenity=cafe',
+      'https://wiki.openstreetmap.org/wiki/Key:name', null]);
+  });
+});
