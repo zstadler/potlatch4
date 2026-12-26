@@ -243,6 +243,20 @@
     <line/>
     <tag k="highway" v="track"/>
 
+    <input type="choice" presence="always"
+        name="Track type" category="Details" priority="high"
+        key="tracktype" description="How firm the track's surface is">
+      <choice value="grade1" text="Grade 1: solid"
+        description="Paved or another solid surface" icon="features/tracktype__grade1.png"/>
+      <choice value="grade2" text="Grade 2: mostly solid"
+        description="Unpaved, gravel mixed with sand, silt or clay" icon="features/tracktype__grade2.png"/>
+      <choice value="grade3" text="Grade 3: mixed"
+        description="Unpaved, an even mix of hard and soft materials" icon="features/tracktype__grade3.png"/>
+      <choice value="grade4" text="Grade 4: mostly soft"
+        description="Unpaved, mostly soil, sand or grass with some hard material" icon="features/tracktype__grade4.png"/>
+      <choice value="grade5" text="Grade 5: soft"
+        description="Unpaved, soil, sand or grass with no hard material" icon="features/tracktype__grade5.png"/>
+    </input>
     <inputSet ref="path"/>
     <inputSet ref="common"/>
   </feature>

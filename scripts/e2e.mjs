@@ -35,6 +35,8 @@ try {
   await page.waitForFunction(() => window.p4);
   await page.evaluate(() => window.p4.ready());
   const mapBox = await (await page.$('#map')).boundingBox();
+  check('the sidebar starts on the Simple tab, as in Potlatch 3', await page.evaluate(() => window.p4.tagViewer.tab === 'simple'));
+  await page.evaluate(() => window.p4.tagViewer.selectAdvancedPanel());
 
   const target = await page.evaluate(() => {
     const { graph, renderer, view } = window.p4;
@@ -143,6 +145,7 @@ try {
     await p.goto(`http://localhost:1422/${query}`);
     await p.waitForFunction(() => window.p4);
     await p.evaluate(() => window.p4.ready());
+    await p.evaluate(() => window.p4.tagViewer.selectAdvancedPanel());
     await settle(p);
     return { p, requests };
   };
@@ -1012,7 +1015,7 @@ try {
   check('B sets source to the background, Bing as in Potlatch 3', (await tagsOf('way', fresh2)).source === 'Bing', (await tagsOf('way', fresh2)).source);
   await p.select('#background', 'none');
   await mapKey('t');
-  const simple = await p.evaluate(() => ({ help: !!document.querySelector('#sidebar .tv-help'), grid: !!document.querySelector('#sidebar .tv-grid'), tab: document.querySelector('#sidebar .tv-bar .current')?.textContent }));
+  const simple = await p.evaluate(() => ({ help: !!document.querySelector('#sidebar .tv-feature'), grid: !!document.querySelector('#sidebar .tv-grid'), tab: document.querySelector('#sidebar .tv-bar .current')?.textContent }));
   await mapKey('t');
   const advanced = await p.evaluate(() => ({ grid: !!document.querySelector('#sidebar .tv-grid'), tab: document.querySelector('#sidebar .tv-bar .current')?.textContent }));
   check('T switches to the Simple tab and back to Advanced, as in Potlatch 3', simple.help && !simple.grid && simple.tab === 'Simple' && advanced.grid && advanced.tab === 'Advanced', JSON.stringify({ simple, advanced }));
@@ -1048,6 +1051,175 @@ try {
   await mapKey('t');
   await mapKey('Delete', true);
   check('the new way is deleted again', await p.evaluate(w => window.p4.graph.ways.get(w).deleted, fresh3));
+  /** The editors of the open page as name: value, the value being a field's value, a drop-down's text or a check box's state and note. */
+  const edRows = () => p.evaluate(() => [...document.querySelectorAll('#sidebar .ed-page > .ed-row, #sidebar .ed-page > details[open] > .ed-row')].map(r => {
+    const c = r.querySelector('.ed-control');
+    const box = c.querySelector('input[type=checkbox]');
+    const v = box ? `${box.checked} ${c.textContent.trim()}`.trim() : c.querySelector('button') ? c.querySelector('button').innerText.replace(/\s+/g, ' ').replace('▾', '').trim() : c.querySelector('input').value;
+    return `${r.querySelector('.ed-label').textContent} ${v}`;
+  }));
+  /** The editor tabs, with * for the open one and + for one with an icon. */
+  const edTabs = () => p.evaluate(() => [...document.querySelectorAll('#sidebar .ed-tab, #sidebar .ed-header')].map(b => `${b.textContent}${b.classList.contains('current') ? '*' : ''}${b.querySelector('img') ? '+' : ''}`).join());
+  /** An editor's control: its field or drop-down button. */
+  const edControl = async name => (await p.evaluateHandle(n => [...document.querySelectorAll('#sidebar .ed-row')].find(r => r.querySelector('.ed-label').textContent === n)?.querySelector('input, button'), name)).asElement();
+  /** Open an editor's drop-down list and choose an item by its text. */
+  const edChoose = async (name, text) => {
+    await (await edControl(name)).click();
+    await p.evaluate(t => [...document.querySelectorAll('.ed-list .ed-option')].find(o => o.innerText.replace(/\s+/g, ' ').trim() === t).click(), text);
+    await tick();
+  };
+  const edPage = async name => {
+    await p.evaluate(n => [...document.querySelectorAll('#sidebar .ed-tab, #sidebar .ed-header')].find(b => b.textContent === n).click(), name);
+    await tick();
+  };
+  const undoDepth = await p.evaluate(() => window.p4.undo.undoActions.length);
+  const tagsBefore = await tagsOf('way', residential);
+  await selectIds(['way', residential]);
+  await mapKey('t');
+  check('the Basic page has the inputs shown always and those for the tags the object has, as in Potlatch 3', (await edRows()).join('|') === 'Name: אבן גבירול|Oneway: One way|Surface: Asphalt'
+    && await edTabs() === 'Basic*+,Details+,Walk+,Cycle+,Restrictions+', `${(await edRows()).join('|')} ${await edTabs()}`);
+  const nameField = await edControl('Name:');
+  await nameField.click({ count: 3 });
+  await p.keyboard.type('A;B');
+  await p.keyboard.press('Enter');
+  await tick();
+  const flagged = await p.evaluate(() => { const f = document.querySelector('#sidebar .ed-text input'); return f.classList.contains('ed-several') && !f.parentElement.querySelector('.ed-warning').hidden; });
+  check('a text field sets its tag, and flags several values in it', (await tagsOf('way', residential)).name === 'A;B' && flagged);
+  await (await edControl('Name:')).click({ count: 3 });
+  await p.keyboard.type('X');
+  await p.keyboard.press('Tab');
+  await tick();
+  check('Tab moves on to the next editor, which keeps the focus after the panel is redrawn', await p.evaluate(() => document.activeElement?.closest('.ed-row')?.querySelector('.ed-label').textContent) === 'Oneway:');
+  await (await edControl('Oneway:')).click();
+  const openWithIcon = await p.evaluate(() => !!document.querySelector('#sidebar .ed-dropdown img') && document.querySelectorAll('.ed-list img').length === 3);
+  await p.keyboard.press('Escape');
+  check('an open drop-down list and its button both show the icons', openWithIcon);
+  await edChoose('Oneway:', 'Two way');
+  check('choosing from a drop-down list sets the tag, and the list shows the choice with its icon', (await tagsOf('way', residential)).oneway === 'no'
+    && await p.evaluate(() => !!document.querySelectorAll('#sidebar .ed-dropdown')[0].querySelector('img')) && (await edRows())[1] === 'Oneway: Two way', (await edRows())[1]);
+  await mapKey('z');
+  await mapKey('z');
+  const edUndone = await tagsOf('way', residential);
+  await mapKey('Z', true);
+  await mapKey('Z', true);
+  const edRedone = await tagsOf('way', residential);
+  check('Z undoes editor changes one by one and Shift+Z redoes them, with the editors following', edUndone.name === tagsBefore.name && edUndone.oneway === 'yes' && edRedone.name === 'X' && edRedone.oneway === 'no'
+    && (await edRows()).join('|') === 'Name: X|Oneway: Two way|Surface: Asphalt', `${JSON.stringify([edUndone.name, edUndone.oneway, edRedone.name, edRedone.oneway])} ${(await edRows()).join('|')}`);
+  const oneway = await edControl('Oneway:');
+  await oneway.focus();
+  await p.keyboard.press('ArrowDown');
+  await p.keyboard.press('ArrowDown');
+  await p.keyboard.press('Enter');
+  await tick();
+  check('the arrow keys move through a drop-down list and Enter chooses', (await tagsOf('way', residential)).oneway === '-1');
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('oneway', 'alternating', window.p4.undo.addAction), residential);
+  await tick();
+  check('a value that is not a choice shows as unknown', (await edRows())[1] === 'Oneway: Unknown (alternating)', (await edRows())[1]);
+  await edChoose('Surface:', 'Unset');
+  check('Unset removes the tag, and its editor stays on the Basic page until the object is selected again, as in Potlatch 3', (await tagsOf('way', residential)).surface === undefined && (await edRows())[2] === 'Surface: Unset', (await edRows()).join('|'));
+  await selectIds(['way', 1333350164]);
+  await selectIds(['way', residential]);
+  check('selected again, the Basic page leaves out the input of the removed tag', (await edRows()).join('|') === 'Name: X|Oneway: Unknown (alternating)', (await edRows()).join('|'));
+  await edPage('Details');
+  const details = await p.evaluate(() => [...document.querySelectorAll('#sidebar .ed-page > details')].map(d => `${d.querySelector('summary').textContent}${d.open ? ' open' : ''}`).join());
+  check('a category page has all its inputs, those of a subcategory in a closed panel', await edTabs() === 'Basic+,Details*+,Walk+,Cycle+,Restrictions+' && details === 'Physical,Additional names'
+    && (await edRows()).join('|') === 'Name: X|Bridge: Unset|Lanes: |Layer: 0|Surface: Unset|Official classification: |Source: ', `${details} ${(await edRows()).join('|')}`);
+  const lanes = await edControl('Lanes:');
+  await lanes.click({ count: 3 });
+  await p.keyboard.type('30');
+  await p.keyboard.press('Enter');
+  await tick();
+  check('a number field sets its tag, kept within its limits', (await tagsOf('way', residential)).lanes === '10');
+  await p.evaluate(() => [...document.querySelectorAll('#sidebar .ed-number a')][0].click());
+  await tick();
+  check('Clear removes it', (await tagsOf('way', residential)).lanes === undefined);
+  await (await edControl('Lanes:')).click({ count: 3 });
+  await p.keyboard.type('3');
+  await p.keyboard.press('Enter');
+  await tick();
+  await (await edControl('Lanes:')).click({ count: 3 });
+  await p.keyboard.type('e');
+  await p.keyboard.press('Enter');
+  await tick();
+  check('a number field ignores what is not a number', (await tagsOf('way', residential)).lanes === '3' && await p.evaluate(() => document.querySelector('#sidebar .ed-number input').value) === '3');
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('lanes', 'x', window.p4.undo.addAction), residential);
+  await tick();
+  const invalid = await p.evaluate(() => { const n = document.querySelector('#sidebar .ed-number'); return `${n.querySelector('input').disabled} ${n.querySelector('a').classList.contains('disabled')} ${n.querySelector('.ed-invalid')?.textContent}`; });
+  check('a number it doesn\'t recognise stops the field and says so', invalid === 'true true (existing value not recognised)', invalid);
+  const setRange = v => p.evaluate(v => { const r = document.querySelector('#sidebar .ed-slider input'); r.value = v; r.dispatchEvent(new Event('change')); }, v);
+  await setRange('2');
+  await tick();
+  const layerShown = () => p.evaluate(() => document.querySelector('#sidebar .ed-slider .ed-value').textContent);
+  const layerSet = await layerShown();
+  check('a slider sets its tag, and shows its value beside it', (await tagsOf('way', residential)).layer === '2' && layerSet === '2', layerSet);
+  const dragged = [];
+  for (const v of ['4', '5']) {
+    await p.evaluate(v => { const r = document.querySelector('#sidebar .ed-slider input'); r.value = v; r.dispatchEvent(new Event('input')); }, v);
+    dragged.push(await layerShown());
+  }
+  check('while it is dragged, the value beside it follows, with the labels at the ends, and the tag waits for the release', dragged.join() === '4,Highest' && (await tagsOf('way', residential)).layer === '2', dragged.join());
+  await setRange('0');
+  await tick();
+  check('moving it to the default removes the tag, and shows the default\'s name', (await tagsOf('way', residential)).layer === undefined && await layerShown() === 'Ground');
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('layer', 'x', window.p4.undo.addAction), residential);
+  await tick();
+  const layerInvalid = await p.evaluate(() => `${document.querySelector('#sidebar .ed-slider input').disabled} ${document.querySelector('#sidebar .ed-slider .ed-value').textContent}`);
+  check('a value it doesn\'t recognise stops the slider and shows beside it', layerInvalid === 'true x', layerInvalid);
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('layer', null, window.p4.undo.addAction), residential);
+  await tick();
+  await p.evaluate(() => [...document.querySelectorAll('#sidebar .ed-page > details summary')].find(s => s.textContent === 'Physical').click());
+  await tick();
+  const area = await edControl('Open area:');
+  const areaBefore = (await edRows()).find(r => r.startsWith('Open area:'));
+  await area.click();
+  await tick();
+  check('a check box sets yes, saying Unset before, and its open panel stays open', areaBefore === 'Open area: false Unset' && (await tagsOf('way', residential)).area === 'yes'
+    && (await edRows()).includes('Open area: true'), `${areaBefore} ${(await edRows()).join('|')}`);
+  await edPage('Restrictions');
+  await (await edControl('Speed Limit:')).click();
+  const signsList = await p.$eval('.ed-list', el => {
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    el.dispatchEvent(down);
+    return { scrolls: el.scrollHeight > el.clientHeight, wide: el.scrollWidth > el.clientWidth, kept: down.defaultPrevented };
+  });
+  check('a long list scrolls, and pressing on it, as on its scroll bar, keeps the focus and the list open', signsList.scrolls && !signsList.wide && signsList.kept && !!(await p.$('.ed-list')), JSON.stringify(signsList));
+  await p.keyboard.press('Escape');
+  await edChoose('Speed Limit:', '50 km/h');
+  check('a speed limit sign sets the speed', (await tagsOf('way', residential)).maxspeed === '50');
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('maxspeed', '30mph', window.p4.undo.addAction), residential);
+  await tick();
+  const mph = (await edRows()).find(r => r.startsWith('Speed Limit:'));
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('maxspeed', 'signals', window.p4.undo.addAction), residential);
+  await tick();
+  const signals = (await edRows()).find(r => r.startsWith('Speed Limit:'));
+  check('a speed in other words shows its sign, and a value that is not a speed shows as it is', mph === 'Speed Limit: 30 mph' && signals === 'Speed Limit: signals', `${mph}; ${signals}`);
+  await p.click('#sidebar .tv-view:not([disabled])');
+  await tick();
+  const accordion = await edTabs();
+  await edPage('Details');
+  const accordionDetails = await p.evaluate(() => [...document.querySelector('#sidebar .ed-accordion').children].map(e => e.className.includes('ed-page') ? 'page' : e.textContent).join());
+  check('the pages can be sliding panels instead of tabs, as in Potlatch 3', accordion === 'Basic+,Details+,Walk+,Cycle+,Restrictions*+' && accordionDetails === 'Basic,Details,page,Walk,Cycle,Restrictions', `${accordion} ${accordionDetails}`);
+  await p.click('#sidebar .tv-view:not([disabled])');
+  await tick();
+  check('and back to tabs', await edTabs() === 'Basic+,Details*+,Walk+,Cycle+,Restrictions+');
+  const fresh4 = await drawNew({ x: 300, y: 300 });
+  await p.evaluate(w => window.p4.graph.ways.get(w).setTag('highway', 'track', window.p4.undo.addAction), fresh4);
+  await tick();
+  await (await edControl('Track type:')).click();
+  const grades = await p.evaluate(() => [...document.querySelectorAll('.ed-list .ed-option')].map(o => `${o.textContent} ${o.querySelector('img')?.naturalWidth ?? 0}`));
+  await p.keyboard.press('Escape');
+  check('tracks have a track type on the Basic page, with a picture of each grade', grades.join('|') === 'Grade 1: solid 50|Grade 2: mostly solid 50|Grade 3: mixed 50|Grade 4: mostly soft 50|Grade 5: soft 50|Unset 0', grades.join('|'));
+  await edChoose('Track type:', 'Grade 2: mostly solid');
+  check('choosing a grade sets the track type', (await tagsOf('way', fresh4)).tracktype === 'grade2');
+  await p.evaluate(w => { const way = window.p4.graph.ways.get(w); for (const [k, v] of [['highway', null], ['tracktype', null], ['railway', 'rail'], ['service', 'siding']]) way.setTag(k, v, window.p4.undo.addAction); }, fresh4);
+  await tick();
+  check('a railway siding is recognised, where Potlatch 3 shows a railway line', await p.$eval('#sidebar .tv-feature-name', el => el.textContent) === 'Railway siding');
+  await p.evaluate(n => { while (window.p4.undo.undoActions.length > n) window.p4.undo.undo(); }, undoDepth);
+  await tick();
+  const tagsAfter = await tagsOf('way', residential);
+  check('undoing all the editor changes restores the way\'s tags', Object.entries(tagsAfter).sort().join() === Object.entries(tagsBefore).sort().join() && await p.evaluate(w => window.p4.graph.ways.get(w).deleted, fresh4), JSON.stringify(tagsAfter));
+  await selectIds(['way', residential]);
+  await mapKey('t');
   await p.screenshot({ path: 'screenshots/e2e-tags.png' });
 
   /** The relations grid's rows as description|id|role. */
@@ -1131,6 +1303,8 @@ try {
   check('New Relation... makes a relation of the object and opens its editor', (await membersOf(freshRel)).join() === `way/${residential}/` && (await p.$eval('dialog .tv-id', el => el.textContent)).startsWith(`Relation: ${freshRel}`));
   await mapKey('z');
   check('map keys do nothing while a dialog is open, as in Potlatch 3', await p.evaluate(id => !window.p4.graph.relations.get(id).deleted, freshRel));
+  check('the relation editor starts on the Simple tab, as in Potlatch 3', await p.$eval('dialog .tv-bar .current', el => el.textContent) === 'Simple');
+  await clickText('dialog .tv-bar a', 'Advanced');
   await clickText('dialog .tv-links a', 'Add');
   await p.keyboard.press('Escape');
   check('Esc in a field leaves the dialog open', !!(await p.$('dialog[open]')));
@@ -1160,6 +1334,7 @@ try {
   await (await relCell(r1, 'td')).click({ count: 2 });
   await tick();
   check('double-clicking a relation opens its editor', (await p.$eval('dialog .tv-id', el => el.textContent)).startsWith(`Relation: ${r1}`));
+  await clickText('dialog .tv-bar a', 'Advanced');
   await clickText('dialog .tv-links a', 'Add to');
   const own = await p.evaluate(id => [...document.querySelectorAll('dialog .tv-list option')].map(o => o.value).filter(v => v === String(id)).length, r1);
   check('a relation\'s own Add to list leaves the relation out', own === 0 && (await p.$$('dialog[open]')).length === 2);

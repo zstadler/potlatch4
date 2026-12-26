@@ -28,7 +28,8 @@ const PANELS = new Set(['tag-panel']);
 /** Edits made before a view's screenshot, run in the page. */
 const SETUP = {
   'tag-panel': () => {
-    const { controller, graph } = window.p4;
+    const { controller, graph, tagViewer } = window.p4;
+    tagViewer.selectAdvancedPanel();
     controller.select([graph.ways.get(1333350164)]);
   },
   'jerusalem-z18-node': () => {
