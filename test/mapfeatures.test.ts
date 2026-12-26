@@ -48,12 +48,34 @@ describe('The map features file (Potlatch 3 map_features.xml)', () => {
       const found = mf.findMatchingFeature(entity)!;
       if (found !== f) earlier.push(`${f.name}: ${found.name}`);
     }
-    expect(earlier).toEqual(['Railway spur: Railway line', 'Railway siding: Railway line', 'Aerodrome: Airport', 'Bus station: Bus station',
+    expect(earlier).toEqual(['Aerodrome: Airport', 'Bus station: Bus station',
       'School: School', 'Supermarket: Supermarket', 'Place of worship: Place of Worship', 'Hospital: Hospital', 'Museum: Museum', 'Zoo: Zoo']);
   });
 
   it('recognises nothing in an object without tags', () => {
     expect(mf.findMatchingFeature(node({}))).toBeNull();
+  });
+
+  it('has editors for its inputs, apart from routes and turn restrictions, and every choice icon', () => {
+    const inputs = new Set(mf.features.flatMap(f => f.inputs));
+    expect(inputs.size).toBeGreaterThan(100);
+    expect(new Set([...inputs].map(i => i.type))).toEqual(new Set(['freetext', 'checkbox', 'choice', 'slider', 'number', 'speed']));
+    for (const icon of [...inputs].flatMap(i => i.choices.map(c => c.icon)).filter(i => i !== null)) {
+      expect(existsSync(new URL(`../public/${icon}`, import.meta.url)), icon!).toBe(true);
+    }
+  });
+
+  it('gives tracks a track type with a picture for each grade', () => {
+    const track = mf.findMatchingFeature(node({ highway: 'track' }))!;
+    const input = track.inputs.find(i => i.key === 'tracktype')!;
+    expect([track.name, input.type, input.presence, input.category]).toEqual(['Track', 'choice', 'always', 'Details']);
+    expect(input.choices.map(c => `${c.value} ${c.icon}`)).toEqual([1, 2, 3, 4, 5].map(g => `grade${g} features/tracktype__grade${g}.png`));
+  });
+
+  it('recognises railway spurs and sidings', () => {
+    expect(mf.findMatchingFeature(node({ railway: 'rail', service: 'spur' }))?.name).toBe('Railway spur');
+    expect(mf.findMatchingFeature(node({ railway: 'rail', service: 'siding' }))?.name).toBe('Railway siding');
+    expect(mf.findMatchingFeature(node({ railway: 'rail' }))?.name).toBe('Railway line');
   });
 });
 
@@ -118,6 +140,33 @@ describe('Map features (Potlatch 3 MapFeatures and Feature)', () => {
     expect(html({ operator: 'A & B' })).toBe('<font size="14pt"><b>A &amp; B</b></font> <br/>');
     expect(html({ name: '<i>N</i>', operator: 'O', ref: '7' })).toBe('<font size="14pt"><b>&lt;i&gt;N&lt;/i&gt;</b></font> (7)<br/>');
     expect(f.image).toBe('features/a.png');
+  });
+
+  it('collects the inputs of input sets, also nested, and sorts them by priority, subcategory and name', async () => {
+    const mf = await parse(`<mapFeatures>
+      <inputSet id="names"><input type="freetext" key="name" name="name"/><inputSet ref="more"/></inputSet>
+      <inputSet id="more"><input type="freetext" key="b" name="Beta" subcategory="Sub" priority="highest"/><input type="route" key="r" name="Route"/></inputSet>
+      <feature name="A"><inputSet ref="names"/><inputSet ref="missing"/>
+        <input type="checkbox" key="c" name="Alpha" priority="low"/><input type="number" key="h" name="High" priority="high"/></feature>
+      <feature name="B"><inputSet ref="names"/></feature></mapFeatures>`);
+    const [a, b] = mf.features;
+    expect(a.inputs.map(i => `${i.name} ${i.sortOrder}`)).toEqual(['High 19', 'name 16', 'Alpha 13', 'Beta 10']);
+    expect(b.inputs[0]).toBe(a.inputs[1]);
+  });
+
+  it('reads an input\'s attributes, choices and presence on the Basic tab', async () => {
+    const mf = await parse(`<mapFeatures><feature name="A">
+      <input type="choice" key="oneway" name="Oneway" category="Restrictions" description="Oneway roads" presence="always">
+        <choice value="yes" match="yes|true|1" text="One way" description="Forwards" icon="o.png"/><choice value="no" text="Two way"/></input>
+      <input type="number" key="lanes" name="Lanes" minimum="1"/>
+      <input type="freetext" key="note" name="Note" presence="withCategory" category="Details"/></feature></mapFeatures>`);
+    const [lanes, note, oneway] = mf.features[0].inputs;
+    expect([oneway.category, oneway.description, oneway.presence, lanes.presence, note.presence]).toEqual(['Restrictions', 'Oneway roads', 'always', 'onTagMatch', 'withCategory']);
+    expect(oneway.choices.map(c => `${c.value}|${c.text}|${c.description}|${c.icon}|${c.match?.test('1') ?? null}|${c.match?.test('10') ?? null}`))
+      .toEqual(['yes|One way|Forwards|o.png|true|false', 'no|Two way||null|null|null']);
+    expect([lanes.attr('minimum', '0'), lanes.attr('maximum', '100')]).toEqual(['1', '100']);
+    expect([oneway, lanes, note].map(i => i.isOnBasicTab(node({})))).toEqual([true, false, false]);
+    expect([oneway, lanes, note].map(i => i.isOnBasicTab(node({ lanes: '2', note: 'x' })))).toEqual([true, true, false]);
   });
 
   it('gives the help page, or the wiki page of the first tag', async () => {

@@ -1,16 +1,22 @@
 import { CompositeUndoableAction, type Perform, type UndoStack } from '../osm/actions';
 import { DIFFERENT, EntityCollection } from '../osm/collection';
 import { Node as OsmNode, Relation, Way, type Entity, type Graph, type Member } from '../osm/model';
-import { escapeHTML, type MapFeatures } from '../presets/mapfeatures';
+import { escapeHTML, type Feature, type Input, type MapFeatures } from '../presets/mapfeatures';
+import { editor } from './editors';
 
 /** The text of a new tag row before it is edited (Potlatch 3 TagGrid.addNewTag). */
 const NEW_KEY = '(new tag)';
 const NEW_VALUE = '(new value)';
 /** Potlatch 3 limits keys and values to 255 characters. */
-const MAX_CHARS = 255;
+export const MAX_CHARS = 255;
 /** Keys that say what an object is rather than what it is like (Potlatch 3 TagViewer.nounKeys). */
 const NOUN_KEYS = ['amenity', 'barrier', 'boundary', 'building', 'construction', 'highway', 'historic', 'landuse', 'leisure',
   'man_made', 'natural', 'office', 'place', 'power', 'railway', 'service', 'shop', 'tourism', 'traffic_calming', 'waterway'];
+/** The order of the input categories that come first, before the others in the order they appear (Potlatch 3 TagViewer.categoryOrder). */
+const CATEGORY_ORDER = ['Details', 'Address', 'Walk', 'Cycle', 'Transport', 'Restrictions'];
+/** The icons of the Basic page and of the input categories (Potlatch 3 TagViewer.tabIcons). */
+const CATEGORY_ICONS: Record<string, string> = { '': 'tab_basic', Details: 'tab_details', Address: 'tab_address', Walk: 'tab_walk', Cycle: 'tab_cycle',
+  Transport: 'tab_transport', Restrictions: 'tab_restrictions' };
 
 type Tab = 'simple' | 'advanced' | 'members';
 /** A row of the relations grid: the membership at `index`, or for several objects, -1 (Potlatch 3 getRelationMemberships). */
@@ -29,7 +35,7 @@ export class TagViewer {
   private root: HTMLElement;
   private undo: UndoStack;
   private graph: Graph;
-  private tab: Tab = 'advanced';
+  private tab: Tab = 'simple';
   /** The objects the panel was given. */
   private entities: Entity[] = [];
   /** The object whose tags are shown, or the collection of several selected objects. */
@@ -47,6 +53,14 @@ export class TagViewer {
   /** The open relation editor, which follows changes too. */
   private editor: { dialog: HTMLDialogElement; viewer: TagViewer; relation: Relation } | null = null;
   private mapFeatures: MapFeatures | null = null;
+  /** The object and feature that the editors are for, and the inputs of the Basic page, chosen when either changes (Potlatch 3 initialiseEditors). */
+  private editors: { entity: Entity; feature: Feature; basic: Input[] } | null = null;
+  /** The open page of the editors: an input category, or '' for Basic. */
+  private page = '';
+  /** The subcategory panels that are open, as category/subcategory. */
+  private openPanels = new Set<string>();
+  /** Whether the editors' pages are tabs rather than sliding panels (Potlatch 3 setEditorStackUI). */
+  private tabbed = true;
 
   /** Build the panel in `root`, for objects of `graph`. */
   constructor(root: HTMLElement, undo: UndoStack, graph: Graph) {
@@ -61,6 +75,7 @@ export class TagViewer {
    */
   setEntity(entities: Entity[]): void {
     this.entities = entities;
+    this.editors = null;
     this.newRow = null;
     this.selectedKey = null;
     this.selectedMembership = null;
@@ -121,10 +136,11 @@ export class TagViewer {
   /** Draw the panel. */
   private render(): void {
     const active = document.activeElement;
-    if (!this.focusAfter && active instanceof HTMLInputElement && this.root.contains(active) && active.dataset.field) {
+    if (!this.focusAfter && active instanceof HTMLElement && this.root.contains(active) && active.dataset.field) {
       this.focusAfter = { key: active.dataset.key!, field: active.dataset.field };
     }
     this.root.replaceChildren();
+    for (const list of document.querySelectorAll('.ed-list')) list.remove();
     const shown = this.shown;
     if (!shown && this.entities.length > 1) {
       this.root.append(element('div', 'tv-content', element('p', 'tv-help', 'You have selected multiple items.')));
@@ -135,7 +151,9 @@ export class TagViewer {
     if (this.tab === 'members' && !(shown instanceof Relation)) this.tab = 'advanced';
     const content = element('div', 'tv-content');
     if (!multiple && this.tab === 'simple') {
-      content.append(this.featureHeader(shown), element('p', 'tv-help', 'Preset forms will be available in a later version. Use the Advanced tab to edit tags.'));
+      const feature = this.mapFeatures?.findMatchingFeature(shown) ?? null;
+      content.append(this.featureHeader(shown, feature));
+      if (feature) content.append(this.editorStack(shown, feature));
     } else if (this.tab === 'members' && shown instanceof Relation) {
       content.append(this.membersGrid(shown));
     } else {
@@ -146,10 +164,10 @@ export class TagViewer {
     const focus = this.focusAfter;
     this.focusAfter = null;
     if (focus) {
-      const input = [...this.root.querySelectorAll<HTMLInputElement>('input[data-field]')].find(i => i.dataset.key === focus.key && i.dataset.field === focus.field);
+      const input = [...this.root.querySelectorAll<HTMLElement>('[data-field]')].find(i => i.dataset.key === focus.key && i.dataset.field === focus.field);
       if (input) {
         input.focus();
-        if (input.value === NEW_KEY || input.value === NEW_VALUE) input.select();
+        if (input instanceof HTMLInputElement && (input.value === NEW_KEY || input.value === NEW_VALUE)) input.select();
       }
     }
   }
@@ -444,8 +462,7 @@ export class TagViewer {
    * The feature's icon and details, name and help link, or for an object without a feature, a summary of its tags and
    * relations (Potlatch 3 TagViewer.updateCategoryImageAndText).
    */
-  private featureHeader(entity: Entity): HTMLElement {
-    const feature = this.mapFeatures?.findMatchingFeature(entity) ?? null;
+  private featureHeader(entity: Entity, feature: Feature | null): HTMLElement {
     const icon = element('div', 'tv-feature-icon');
     const details = element('div', 'tv-feature-details');
     const name = element('div', 'tv-feature-name', feature?.name ?? 'unknown');
@@ -466,6 +483,61 @@ export class TagViewer {
       details.innerHTML = `<b>No tags set</b><br><span style="font-size: 10px">Please use the menu below to define what this ${entity.type} is</span>`;
     }
     return header;
+  }
+
+  /**
+   * The feature's editors on pages, as tabs or sliding panels: Basic, with the inputs shown for the object, then a
+   * page for each input category with all its inputs, those of a subcategory in a closed panel (Potlatch 3
+   * TagViewer.initialiseEditors).
+   */
+  private editorStack(entity: Entity, feature: Feature): HTMLElement {
+    if (this.editors?.entity !== entity || this.editors.feature !== feature) {
+      this.editors = { entity, feature, basic: feature.inputs.filter(i => i.isOnBasicTab(entity)) };
+      this.page = '';
+      this.openPanels.clear();
+    }
+    const categories = [...new Set(feature.inputs.map(i => i.category).filter(c => c !== ''))];
+    const rank = (c: string) => (CATEGORY_ORDER.includes(c) ? CATEGORY_ORDER.indexOf(c) : CATEGORY_ORDER.length);
+    categories.sort((a, b) => rank(a) - rank(b));
+    if (this.page !== '' && !categories.includes(this.page)) this.page = '';
+    const setTag = (key: string, value: string | null) => entity.setTag(key, value, this.undo.addAction);
+    const pageContent = (category: string): HTMLElement => {
+      if (category === '') return element('div', 'ed-page', ...this.editors!.basic.map(i => editor(i, entity, setTag)));
+      const page = element('div', 'ed-page');
+      const panels = new Map<string, HTMLElement>();
+      for (const input of feature.inputs.filter(i => i.category === category)) {
+        if (!input.subcategory) {
+          page.append(editor(input, entity, setTag));
+          continue;
+        }
+        let panel = panels.get(input.subcategory);
+        if (!panel) {
+          const id = `${category}/${input.subcategory}`;
+          const details = element('details', 'ed-panel', element('summary', '', input.subcategory));
+          details.open = this.openPanels.has(id);
+          details.ontoggle = () => (details.open ? this.openPanels.add(id) : this.openPanels.delete(id));
+          panel = details;
+          panels.set(input.subcategory, panel);
+          page.append(panel);
+        }
+        panel.append(editor(input, entity, setTag));
+      }
+      return page;
+    };
+    const heading = (category: string, className: string): HTMLElement => {
+      const button = element('button', className, category || 'Basic');
+      button.type = 'button';
+      button.classList.toggle('current', category === this.page);
+      if (CATEGORY_ICONS[category]) button.prepend(Object.assign(document.createElement('img'), { src: `embedded/${CATEGORY_ICONS[category]}.png`, alt: '' }));
+      button.onclick = () => {
+        this.page = category;
+        this.render();
+      };
+      return button;
+    };
+    const pages = ['', ...categories];
+    if (this.tabbed) return element('div', 'ed-stack ed-tabbed', element('div', 'ed-tabs', ...pages.map(c => heading(c, 'ed-tab'))), pageContent(this.page));
+    return element('div', 'ed-stack ed-accordion', ...pages.flatMap(c => (c === this.page ? [heading(c, 'ed-header'), pageContent(c)] : [heading(c, 'ed-header')])));
   }
 
   /** A summary of an object's tags and relations, with a link to the Advanced tab (Potlatch 3 TagViewer.tagSummary). */
@@ -517,6 +589,19 @@ export class TagViewer {
       a.classList.toggle('current', this.tab === tab);
       bar.append(a);
     }
+    const views = element('span', 'tv-views');
+    for (const [tabbed, title, icon] of [[true, 'Show in tabs', 'view_tabbed'], [false, 'Show in sliding windows', 'view_accordion']] as const) {
+      const enabled = this.tab === 'simple' && this.tabbed !== tabbed;
+      const button = element('button', 'tv-view');
+      Object.assign(button, { type: 'button', title, disabled: !enabled });
+      button.append(Object.assign(document.createElement('img'), { src: `embedded/${icon}${enabled ? '' : '_disabled'}.png`, alt: title }));
+      button.onclick = () => {
+        this.tabbed = tabbed;
+        this.render();
+      };
+      views.append(button);
+    }
+    bar.append(views);
     return bar;
   }
 

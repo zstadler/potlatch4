@@ -5,6 +5,55 @@ export type FeatureTag = { k: string; v: string; vmatch: string };
 /** A parent the object must have, at least `minimum` times (Potlatch 3 Feature.withins). */
 export type Within = { entity: string; k: string; v?: string; minimum?: number; role?: string };
 
+/** When an input is shown on the Basic tab: always, when the object has its tag, or only on its category's tab (Potlatch 3 Presence). */
+export type Presence = 'always' | 'onTagMatch' | 'withCategory';
+/** A value of a choice input; `match` gives other values that select it (Potlatch 3 Choice). */
+export type Choice = { value: string; text: string; description: string; icon: string | null; match: RegExp | null };
+/** The input types that have editors (Potlatch 3 EditorFactory.createFactory). */
+const INPUT_TYPES = ['freetext', 'checkbox', 'choice', 'slider', 'number', 'speed'];
+/** Sort orders of the input priorities, below those of inputs without a subcategory (Potlatch 3 EditorFactory.getPriority). */
+const PRIORITIES: Record<string, number> = { highest: 10, high: 8, normal: 5, low: 2, lowest: 0 };
+
+/** An input of a feature: a tag and how to edit it (Potlatch 3 EditorFactory and its subclasses). */
+export class Input {
+  readonly type: string;
+  readonly key: string;
+  readonly name: string;
+  readonly description: string;
+  readonly category: string;
+  readonly subcategory: string;
+  readonly presence: Presence;
+  readonly sortOrder: number;
+  readonly choices: Choice[];
+  private readonly attrs: Record<string, string>;
+
+  /** Read an input from its element. */
+  constructor(el: Element) {
+    this.attrs = Object.fromEntries([...el.attributes].map(a => [a.name, a.value]));
+    this.type = el.getAttribute('type') ?? '';
+    this.key = el.getAttribute('key') ?? '';
+    this.name = el.getAttribute('name') ?? '';
+    this.description = el.getAttribute('description') ?? '';
+    this.category = el.getAttribute('category') ?? '';
+    this.subcategory = el.getAttribute('subcategory') ?? '';
+    const presence = el.getAttribute('presence');
+    this.presence = presence === 'always' || presence === 'withCategory' ? presence : 'onTagMatch';
+    this.sortOrder = (PRIORITIES[el.getAttribute('priority') ?? ''] ?? PRIORITIES.normal) + (this.subcategory ? 0 : 11);
+    this.choices = children(el, 'choice').map(c => ({ value: c.getAttribute('value') ?? '', text: c.getAttribute('text') ?? '', description: c.getAttribute('description') ?? '',
+      icon: c.getAttribute('icon'), match: c.getAttribute('match') ? new RegExp(`^(${c.getAttribute('match')})$`) : null }));
+  }
+
+  /** An attribute of the input, or `fallback` without it. */
+  attr(name: string, fallback: string): string {
+    return this.attrs[name] ?? fallback;
+  }
+
+  /** Whether the input is shown on the Basic tab for an object (Potlatch 3 Presence.isEditorPresent). */
+  isOnBasicTab(entity: Entity): boolean {
+    return this.presence === 'always' || (this.presence === 'onTagMatch' && entity.tags[this.key] !== undefined);
+  }
+}
+
 /** Variables in an icon's HTML: ${key} or ${key|other key|...}, the first with a value (Potlatch 3 Feature.variablesPattern). */
 const VARIABLES = /\$\{([^}]+)\}/g;
 
@@ -18,12 +67,14 @@ export class Feature {
   readonly image: string | null;
   readonly tags: FeatureTag[];
   readonly withins: Within[];
+  /** The inputs of the feature and its input sets, by sort order and then name (Potlatch 3 Feature.editors). */
+  readonly inputs: Input[];
   private readonly help: string | null;
   /** The icon element's content, HTML with variables. */
   private readonly iconHTML: string | null;
 
-  /** Read a feature from its element. */
-  constructor(el: Element) {
+  /** Read a feature from its element, with the inputs of the input sets it refers to. */
+  constructor(el: Element, inputs: (el: Element) => Input[]) {
     this.name = el.getAttribute('name');
     const icon = children(el, 'icon')[0];
     this.image = icon?.getAttribute('image') || null;
@@ -37,6 +88,7 @@ export class Feature {
       return within;
     });
     this.help = children(el, 'help')[0] ? text(children(el, 'help')[0]) : null;
+    this.inputs = inputs(el).sort((a, b) => b.sortOrder - a.sortOrder || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }
 
   /** The help page, or else the OSM wiki page of the feature's first tag; null without either. */
@@ -72,9 +124,21 @@ export class Feature {
 export class MapFeatures {
   readonly features: Feature[];
 
-  /** Read the features of a document whose includes are already in place. */
+  /** Read the features of a document whose includes are already in place. Features share the inputs of an input set. */
   constructor(doc: Document) {
-    this.features = [...doc.getElementsByTagName('feature')].map(el => new Feature(el));
+    const inputSets = new Map(children(doc.documentElement, 'inputSet').map(el => [el.getAttribute('id'), el]));
+    const parsed = new Map<Element, Input>();
+    const inputs = (el: Element): Input[] => [
+      ...children(el, 'inputSet').flatMap(ref => {
+        const set = inputSets.get(ref.getAttribute('ref'));
+        return set ? inputs(set) : [];
+      }),
+      ...children(el, 'input').filter(i => INPUT_TYPES.includes(i.getAttribute('type') ?? '')).map(i => {
+        if (!parsed.has(i)) parsed.set(i, new Input(i));
+        return parsed.get(i)!;
+      })
+    ];
+    this.features = [...doc.getElementsByTagName('feature')].map(el => new Feature(el, inputs));
   }
 
   /** The first feature that an object matches, or null (Potlatch 3 MapFeatures.findMatchingFeature). */
