@@ -1,25 +1,5 @@
 <featureGroup>
-    <feature name="Railway line">
-        <category>transport</category>
-        <icon image="features/railway__rail.png">
-          <font size="14pt">
-            <b>${name}</b>
-          </font>
-        </icon>
-    
-        <line/>
-        <tag k="railway" v="rail"/>
-        <inputSet ref="bridge"/>
-        <inputSet ref="tunnel"/>
-        <inputSet ref="embankment-cutting"/>
-        <inputSet ref="rail-electrification"/>
-        <inputSet ref="common"/>
-        <inputSet ref="train-route"/>
-        
-      </feature>
-    
-    
-      <feature name="Railway spur">
+    <feature name="Railway spur">
         <category>transport</category>
         <icon image="features/railway__spur.png">
           <font size="14pt">
@@ -48,6 +28,26 @@
         <tag k="service" v="siding"/>
         <inputSet ref="common"/>
         <inputSet ref="train-route"/>
+      </feature>
+    
+    
+      <feature name="Railway line">
+        <category>transport</category>
+        <icon image="features/railway__rail.png">
+          <font size="14pt">
+            <b>${name}</b>
+          </font>
+        </icon>
+    
+        <line/>
+        <tag k="railway" v="rail"/>
+        <inputSet ref="bridge"/>
+        <inputSet ref="tunnel"/>
+        <inputSet ref="embankment-cutting"/>
+        <inputSet ref="rail-electrification"/>
+        <inputSet ref="common"/>
+        <inputSet ref="train-route"/>
+        
       </feature>
     
     
