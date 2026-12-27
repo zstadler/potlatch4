@@ -3057,7 +3057,6 @@ try {
       const { controller, graph } = window.p4;
       const panel = document.querySelector('.pp-panel');
       panel.scrollTop = 200;
-      await new Promise(r => setTimeout(r, 100));
       controller.select([[...graph.ways.values()][0]]);
       const selected = document.querySelectorAll('.pp-panel').length;
       controller.select([]);

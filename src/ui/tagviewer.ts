@@ -164,6 +164,7 @@ export class TagViewer {
     if (!this.focusAfter && active instanceof HTMLElement && this.root.contains(active) && active.dataset.field) {
       this.focusAfter = { key: active.dataset.key!, field: active.dataset.field };
     }
+    this.palette?.keepScroll();
     this.root.replaceChildren();
     for (const list of document.querySelectorAll('.ed-list, .fm-menu')) list.remove();
     const shown = this.shown;
