@@ -9,17 +9,11 @@ export class Interval {
     this.max = max;
   }
 
-  /** Whether x lies within the interval (half-open, as in Potlatch 3). */
-  contains(x: number): boolean { return x >= this.min && x < this.max; }
-
   /** Whether the interval has any size. */
   get valid(): boolean { return this.max > this.min; }
 
   /** Length of the interval. */
   get size(): number { return this.max - this.min; }
-
-  /** Whether two intervals overlap. */
-  intersects(o: Interval): boolean { return this.max > o.min && this.min < o.max; }
 
   /** Whether two intervals are the same. */
   equals(o: Interval): boolean { return this.min === o.min && this.max === o.max; }

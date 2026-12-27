@@ -218,6 +218,16 @@ describe('Map features (Potlatch 3 MapFeatures and Feature)', () => {
     expect(tags()).toBe(after);
   });
 
+  it('reads elements without their attributes as empty, and a feature without an icon has no icon text', async () => {
+    const mf = await parse(`<mapFeatures><category/><feature>
+      <tag/><within/><input type="choice"><choice/></input><input/></feature></mapFeatures>`);
+    const f = mf.features[0];
+    expect([mf.categories, f.tags, f.withins]).toEqual([[{ id: '', name: '' }], [{ k: '', v: '', vmatch: '' }], [{ entity: '', k: '' }]]);
+    expect(f.inputs.map(i => [i.type, i.key, i.name, i.choices])).toEqual([['choice', '', '', [{ value: '', text: '', description: '', icon: null, match: null }]]]);
+    expect(f.htmlDetails(node({}))).toBe('');
+    await expect(parse('<mapFeatures><include/></mapFeatures>', { '': '<feature name="Included"/>' })).resolves.toMatchObject({ features: [{ name: 'Included' }] });
+  });
+
   it('gives the help page, or the wiki page of the first tag', async () => {
     const mf = await parse(`<mapFeatures>
       <feature name="A"><help>https://example.com/a</help><tag k="amenity" v="cafe"/></feature>

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { availableBackgrounds, BACKGROUNDS, getApiKey, parseIndex, pointInPolygon, rasterTiles, setApiKey } from '../src/map/backgrounds';
+import { availableBackgrounds, BACKGROUNDS, backgroundStyle, getApiKey, parseIndex, pointInPolygon, rasterTiles, setApiKey } from '../src/map/backgrounds';
 
 /** Entries copied from the editor-layer-index. */
 const index = JSON.parse(readFileSync(new URL('fixtures/imagery-index.json', import.meta.url), 'utf8'));
@@ -92,6 +92,20 @@ describe('imagery index', () => {
   it('always offers the current background', () => {
     const topo = parseIndex(index).find(b => b.id === 'OpenTopoMap')!;
     expect(availableBackgrounds([...BACKGROUNDS, topo], jerusalem, topo)).toContain(topo);
+  });
+
+  it('offers imagery with a box only where the box overlaps the view, and keeps the order of sources of one name', () => {
+    const box = (id: string, west: number) => ({ id, name: 'Same', type: 'tms' as const, url: '', bbox: { min_lon: west, max_lon: west + 1, min_lat: 31, max_lat: 32 } });
+    expect(availableBackgrounds([box('b', 35), box('far', 40), box('a', 34.5), BACKGROUNDS[0]], jerusalem).map(b => b.id)).toEqual(['none', 'b', 'a']);
+  });
+
+  it('gives a vector source\'s style address, an empty style for None, and a raster style with its key and zoom limits', () => {
+    expect(backgroundStyle(BACKGROUNDS.find(b => b.id === 'ofm-liberty')!)).toBe('https://tiles.openfreemap.org/styles/liberty');
+    expect(backgroundStyle(BACKGROUNDS[0])).toMatchObject({ sources: {}, layers: [{ id: 'background' }] });
+    setApiKey('thunderforest_apikey', 'tf-test');
+    const tf = parseIndex(index).find(b => b.id === 'tf-cycle')!;
+    expect(backgroundStyle({ ...tf, minZoom: undefined, maxZoom: undefined })).toMatchObject({ sources: { imagery: { tiles: [expect.stringContaining('apikey=tf-test'), expect.anything(), expect.anything()], minzoom: 0, maxzoom: 22 } } });
+    expect(backgroundStyle({ id: 'x', name: 'X', type: 'tms', url: 'https://example.org/{zoom}/{x}/{y}.png', minZoom: 3, maxZoom: 9 })).toMatchObject({ sources: { imagery: { minzoom: 3, maxzoom: 9 } } });
   });
 
   it('serves a {-y} template as TMS, with a tile URL for each {switch:} server', () => {

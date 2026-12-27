@@ -52,8 +52,7 @@ export class EntityCollection {
           if (!r) relations.set(rel, { role, count: 0 });
           else if (r.role !== role) r.role = DIFFERENT;
         }
-        const r = relations.get(rel);
-        if (r) r.count++;
+        relations.get(rel)!.count++;
       }
     }
     return [...relations].map(([relation, r]) => ({ relation, role: r.role, universal: r.count === this.entities.length }));

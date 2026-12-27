@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AddNodeToWayAction, BeginWayAction, CompositeUndoableAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
-  ReplaceNodeWithNewAction, SplitWayAction, UndoableAction, UndoStack, UnjoinNodeAction, type Perform
+  RemoveNodeByIndexAction, ReplaceNodeWithNewAction, SplitWayAction, UndoableAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../src/osm/actions';
 import { DIFFERENT, EntityCollection } from '../src/osm/collection';
 import { Graph, type Node, type Way } from '../src/osm/model';
@@ -189,6 +189,7 @@ describe('Undoable actions (Potlatch 3 halcyon/connection/actions)', () => {
     w.setTag('name', 'A', failing.push);
     failing.push(new UndoableAction());
     expect(failing.doAction()).toBe(UndoableAction.FAIL);
+    expect(new UndoableAction().undoAction()).toBe(UndoableAction.FAIL);
     expect([w.tags.name, w.modified]).toEqual([undefined, false]);
 
     const undo = new UndoStack();
@@ -225,7 +226,143 @@ describe('Undoable actions (Potlatch 3 halcyon/connection/actions)', () => {
   });
 });
 
+describe('Actions that have little or nothing to do', () => {
+  it('does a composite action once until it is undone, and undoes it once', () => {
+    const g = small();
+    const action = new CompositeUndoableAction('Tag');
+    expect(action.undoAction()).toBe(UndoableAction.FAIL);
+    g.ways.get(10)!.setTag('name', 'A', action.push);
+    expect([action.doAction(), action.doAction(), action.undoAction(), action.undoAction()])
+      .toEqual([UndoableAction.SUCCESS, UndoableAction.FAIL, UndoableAction.SUCCESS, UndoableAction.FAIL]);
+  });
+
+  it('refuses to add an action that fails', () => {
+    const undo = new UndoStack();
+    expect(() => undo.addAction(new UndoableAction())).toThrow('Failure performing');
+    expect(undo.canUndo()).toBe(false);
+  });
+
+  it('undoes the last action of a type without a further test', () => {
+    const g = small();
+    const undo = new UndoStack();
+    undo.addAction(new RemoveNodeByIndexAction(g.ways.get(10)!, g.ways.get(10)!.nodes, 1));
+    expect([undo.undoIfAction(AddNodeToWayAction), undo.undoIfAction(RemoveNodeByIndexAction)]).toEqual([false, true]);
+    expect(g.ways.get(10)!.nodes.map(n => n.id)).toEqual([1, 2, 3]);
+  });
+
+  it('deletes a relation once, and brings a new one back as modified', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const r = g.createRelation({}, [], undo.addAction);
+    r.remove(undo.addAction);
+    const after = undo.lastAction;
+    r.remove(undo.addAction);
+    expect([r.deleted, undo.lastAction]).toEqual([true, after]);
+    undo.undo();
+    expect([r.deleted, r.modified]).toEqual([false, true]);
+  });
+
+  it('moves a node shared by two moved ways once', () => {
+    const { g } = roundTrip((g, undo) => {
+      const moved = new Set<Node>();
+      const both = new CompositeUndoableAction('Move');
+      for (const id of [10, 11]) both.push(new MoveWayAction(g.ways.get(id)!, -0.001, 0, moved));
+      undo.addAction(both);
+    });
+    expect([3, 4].map(id => g.nodes.get(id)!.lat)).toEqual([0.001, 0.002]);
+  });
+
+  it('changes nothing when unjoining a node of one way', () => {
+    const g = small();
+    const undo = new UndoStack();
+    undo.addAction(new UnjoinNodeAction(g.nodes.get(1)!, g.ways.get(10)!, (t, la, lo, p) => g.createNode(t, la, lo, p)));
+    expect(undo.canUndo()).toBe(false);
+  });
+
+  it('removes nodes that a way repeated already when merging nodes of it', () => {
+    const repeated = () => {
+      const g = small();
+      g.loadJSON({ elements: [{ type: 'way', id: 12, version: 1, nodes: [4, 4, 1] }] } as never);
+      return g;
+    };
+    const { g } = roundTrip((g, undo) => undo.addAction(new MergeNodesAction(g.nodes.get(1)!, g.nodes.get(5)!, [g.ways.get(12)!])), repeated);
+    expect(g.ways.get(12)!.nodes.map(n => n.id)).toEqual([4, 1]);
+  });
+
+  it('does not repeat a node next to itself in a way', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const w = g.ways.get(10)!;
+    w.insertNode(1, g.nodes.get(2)!, undo.addAction);
+    w.insertNode(1, g.nodes.get(1)!, undo.addAction);
+    w.appendNode(g.nodes.get(3)!, undo.addAction);
+    w.prependNode(g.nodes.get(1)!, undo.addAction);
+    expect([w.nodes.map(n => n.id), undo.canUndo()]).toEqual([[1, 2, 3], false]);
+  });
+
+  it('deletes a way whose only node goes', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const w = g.createWay({}, [g.nodes.get(5)!], undo.addAction);
+    g.nodes.get(5)!.removeFromParents(undo.addAction);
+    expect([w.deleted, w.nodes]).toEqual([true, []]);
+  });
+});
+
+describe('Merging and splitting ways in relations', () => {
+  it('merges ways of one relation without adding the merged way to it again', () => {
+    const g = small();
+    g.loadJSON({ elements: [{ type: 'relation', id: 21, version: 1, tags: { type: 'route' }, members: [10, 11].map(ref => ({ type: 'way', ref, role: '' })) }] } as never);
+    const undo = new UndoStack();
+    const merge = new MergeWaysAction(g.ways.get(10)!, g.ways.get(11)!, 1, 0);
+    undo.addAction(merge);
+    expect([g.relations.get(21)!.members.map(m => m.ref), merge.relationsMerged]).toEqual([[10], false]);
+  });
+
+  /** Way 10 split at node 2 in a relation with these members; returns its members after it. */
+  const splitIn = (tags: Record<string, string>, members: [string, number, string][]) => {
+    const g = small();
+    g.loadJSON({ elements: [
+      { type: 'node', id: 6, lat: 0, lon: -0.001, version: 1 },
+      { type: 'way', id: 12, version: 1, nodes: [6, 1] },
+      { type: 'way', id: 13, version: 1, nodes: [3, 4, 1] },
+      { type: 'relation', id: 21, version: 1, tags, members: members.map(([type, ref, role]) => ({ type, ref, role })) }
+    ] } as never);
+    new UndoStack().addAction(new SplitWayAction(g.ways.get(10)!, 1, (t, n, p) => g.createWay(t, n, p)));
+    return g.relations.get(21)!.members.map(m => m.ref);
+  };
+
+  it('keeps both parts in a turn restriction whose via is a way', () => {
+    expect(splitIn({ type: 'restriction' }, [['way', 10, 'from'], ['way', 11, 'via'], ['way', 12, 'to']])).toEqual([10, -1, 11, 12]);
+  });
+
+  it('puts the new way after the old one when the way before it is at its start, or the one after it is at both ends', () => {
+    expect(splitIn({ type: 'route' }, [['way', 12, ''], ['way', 10, '']])).toEqual([12, 10, -1]);
+    expect(splitIn({ type: 'route' }, [['way', 10, ''], ['way', 13, '']])).toEqual([10, -1, 13]);
+    expect(splitIn({ type: 'route' }, [['way', 10, ''], ['way', 12, '']])).toEqual([-1, 10, 12]);
+  });
+});
+
 describe('Edits and downloads', () => {
+  it('loads objects without tags, versions, nodes or members, and leaves out nodes that did not come', () => {
+    const g = new Graph();
+    g.loadJSON({ elements: [{ type: 'node', id: 1, lat: 0, lon: 0 }, { type: 'way', id: 10 }, { type: 'way', id: 11, nodes: [1, 9] }, { type: 'relation', id: 20 }] } as never);
+    expect([g.nodes.get(1)!.tags, g.ways.get(10)!.nodes, g.ways.get(11)!.nodes.length, g.relations.get(20)!.tags, g.relations.get(20)!.members]).toEqual([{}, [], 1, {}, []]);
+    expect([1, 10, 20].map((id, i) => g.entity((['node', 'way', 'relation'] as const)[i], id)!.version)).toEqual([0, 0, 0]);
+  });
+
+  it('replaces objects with server versions without tags, nodes or members, and changes nothing without one', () => {
+    const g = small();
+    const [w, r] = [g.ways.get(10)!, g.relations.get(20)!];
+    g.revertJSON(w, { elements: [] });
+    expect([w.nodes.length, w.version]).toEqual([3, 3]);
+    g.revertJSON(w, { elements: [{ type: 'way', id: 10, nodes: [1, 99] }] } as never);
+    expect([w.nodes.map(n => n.id), w.tags, w.version]).toEqual([[1], {}, 0]);
+    g.revertJSON(w, { elements: [{ type: 'way', id: 10 }] } as never);
+    g.revertJSON(r, { elements: [{ type: 'relation', id: 20 }] } as never);
+    expect([w.nodes, r.members, r.tags]).toEqual([[], [], {}]);
+  });
+
   it('keeps an edited POI, and a way with a moved node, when purging outside the view', () => {
     const g = small();
     const undo = new UndoStack();
@@ -549,6 +686,15 @@ describe('Step 3 relation actions', () => {
     expect(r.getRelationType()).toBe('route');
   });
 
+  it('describes a route by nothing where its end members have no nodes or are relations', () => {
+    const g = small();
+    g.loadJSON({ elements: [{ type: 'way', id: 12 }, { type: 'relation', id: 21, members: [{ type: 'way', ref: 12, role: '' }, { type: 'relation', ref: 20, role: '' }] }] } as never);
+    const r = g.relations.get(21)!;
+    expect(r.getRelationType()).toBe('relation');
+    r.tags.type = 'route';
+    expect(r.getDescription()).toBe('route');
+  });
+
   it('replaces a member with a new role', () => {
     const { g } = roundTrip((g, undo) => g.relations.get(20)!.setMember(1, { type: 'node', ref: 5, role: 'platform' }, undo.addAction));
     expect(g.relations.get(20)!.members.map(m => m.role)).toEqual(['', 'platform']);
@@ -574,6 +720,16 @@ describe('Step 3 relation actions', () => {
     });
     expect(g.relations.get(20)!.members).toEqual([{ type: 'way', ref: 11, role: 'main' }]);
     expect((undo as unknown as { undoActions: unknown[] }).undoActions.length).toBe(3);
+  });
+
+  it('leaves objects that have the role already, or are not in the relation, as they are', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const r = g.relations.get(20)!;
+    new EntityCollection([g.nodes.get(5)!]).setRole(r, 'stop', undo.addAction);
+    expect(undo.canUndo()).toBe(false);
+    new EntityCollection([g.nodes.get(5)!, g.ways.get(11)!]).removeFromRelation(r, undo.addAction);
+    expect(r.members.map(m => m.ref)).toEqual([10]);
   });
 
   it('deletes a relation when the objects removed from it are all its members', () => {

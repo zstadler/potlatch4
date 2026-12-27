@@ -36,7 +36,7 @@ export class Input {
   /** Read an input from its element. */
   constructor(el: Element) {
     this.attrs = Object.fromEntries([...el.attributes].map(a => [a.name, a.value]));
-    this.type = el.getAttribute('type') ?? '';
+    this.type = el.getAttribute('type')!;
     this.key = el.getAttribute('key') ?? '';
     this.name = el.getAttribute('name') ?? '';
     this.description = el.getAttribute('description') ?? '';
@@ -230,7 +230,7 @@ function children(el: Element, tagName: string): Element[] {
 
 /** The text of an element, trimmed. */
 function text(el: Element): string {
-  return (el.textContent ?? '').trim();
+  return el.textContent!.trim();
 }
 
 /** Escape text for HTML (Potlatch 3 Feature.htmlEscape). */

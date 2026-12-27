@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Graph, Node, Way } from '../src/osm/model';
 import { Expression } from '../src/mapcss/eval';
-import { Condition, loadNestedCSS, parseCSSColor, RuleSet } from '../src/mapcss/ruleset';
+import { Condition, loadNestedCSS, parseCSSColor, RuleChain, RuleSet } from '../src/mapcss/ruleset';
+import { Style } from '../src/mapcss/styles';
 
 /** Read a file from public/, as the app fetches it. */
 async function readPublic(url: string): Promise<string> {
@@ -21,6 +22,7 @@ describe('MapCSS parser', () => {
     expect(parseCSSColor('#abc')).toBe(0xaabbcc);
     expect(parseCSSColor('saddlebrown')).toBe(0x8b4513);
     expect(parseCSSColor('color: #664466')).toBe(0);
+    expect(parseCSSColor('#12')).toBe(0);
   });
 
   it('cascades declarations for the same subpart', () => {
@@ -148,8 +150,8 @@ describe('MapCSS details', () => {
     expect(rs.getStyles(new Way(1, {}), { '.area': 'yes' }, 17).shapeStyles.default).toBeUndefined();
   });
 
-  it('ignores a condition it cannot parse, and words it does not know', () => {
-    const rs = ruleset('@charset way[=x] { width: 2; }');
+  it('ignores leading space, a condition it cannot parse, and words it does not know', () => {
+    const rs = ruleset('\n@charset way[=x] { width: 2; }');
     expect(rs.getStyles(new Way(1, {}), {}, 17).shapeStyles.default.num('width')).toBe(2);
   });
 
@@ -196,7 +198,90 @@ describe('MapCSS details', () => {
   });
 });
 
+describe('MapCSS selectors and declarations', () => {
+  /** The default shape style of a way with `tags`, with its classes, at `zoom`. */
+  const shape = (css: string, tags: Record<string, string> = {}, zoom = 17) => ruleset(css).getStyles(new Way(1, tags), { ...tags }, zoom).shapeStyles.default;
+
+  it('starts a selector with a class, a missing class, a condition, a zoom or a subpart, also after a declaration', () => {
+    const css = 'node { icon-image: circle; } .a { width: 1; } !.b[c] { color: red; } [d] { opacity: 0.5; } ::s { width: 9; }';
+    expect(shape(css, { '.a': 'yes', '.b': 'yes' }).num('width')).toBe(1);
+    expect(shape(css, { '.b': 'yes', c: '1', d: '1' }).num('color')).toBeNaN();
+    expect(shape(css, { c: '1' }).num('color')).toBe(0xff0000);
+    expect(shape(css, { d: '1' }).num('opacity')).toBe(0.5);
+    expect([15, 16, 17, 18].map(z => shape('|z16-17 { width: 2; }', {}, z)?.num('width'))).toEqual([undefined, 2, 2, undefined]);
+    expect(shape('!.b { width: 1; }', {}).num('width')).toBe(1);
+    expect(shape('[d] { width: 1; }', { d: '1' }).num('width')).toBe(1);
+  });
+
+  it('applies no declaration without a selector, and ignores a selector without a declaration and a comma without one before it', () => {
+    expect(ruleset('{ width: 1; }').getStyles(new Way(1), {}, 17).hasStyles()).toBe(false);
+    expect(ruleset('way { width: 1; } way[a]').choosers).toHaveLength(1);
+    expect(shape(', way { width: 1; }').num('width')).toBe(1);
+  });
+
+  it('tells lines from areas', () => {
+    const rs = ruleset('line { width: 1; } area { width: 2; } relation { width: 3; }');
+    const a = new Node(1, 0, 0);
+    const line = new Way(1);
+    line.nodes = [a, new Node(2, 0, 1), new Node(3, 1, 1)];
+    const area = new Way(2);
+    area.nodes = [...line.nodes, a];
+    expect([line, area].map(w => rs.getStyles(w, {}, 17).shapeStyles.default.num('width'))).toEqual([1, 2]);
+  });
+
+  it('leaves an untagged object unstyled when asked to', () => {
+    expect(ruleset('way { width: 1; }').getStyles(new Way(1), {}, 17, false).hasStyles()).toBe(false);
+  });
+
+  it('names a subpart, "" being the default one', () => {
+    const chain = new RuleChain();
+    chain.setSubpart('a');
+    chain.setSubpart('');
+    expect(chain.subpart).toBe('default');
+  });
+
+  it('sets tags to text and eval() values, deletes tags, and stops at exit', () => {
+    const css = `way { set a = b; set c = eval('lanes+1'); set gone = tag('missing'); delete d; }
+      way[a=b][c=3] { width: 1; } way[!d][!gone] { color: red; } way { exit; } way { opacity: 0.5; }`;
+    const s = shape(css, { lanes: '2', d: '1', gone: '1' });
+    expect([s.num('width'), s.num('color'), s.num('opacity')]).toEqual([1, 0xff0000, 0.5]);
+    expect(shape('way { exit; width: 1; }')).toEqual(expect.objectContaining({ kind: 'shape' }));
+  });
+
+  it('keeps the default z-index for one that is not a number', () => {
+    expect(ruleset('way { z-index: high; width: 1; }').choosers[0].styles[0].sublayer).toBe(5);
+  });
+
+  it('casts font-style, text-decoration and text-transform, and merges texts except for the underline, as Potlatch 3', () => {
+    const rs = ruleset('node { text: name; font-size: 9; } node { text-decoration: underline; font-style: italic; text-transform: uppercase; font-size: 9; }');
+    const t = rs.getStyles(new Node(1, 0, 0), {}, 17).textStyles.default;
+    expect([t.bool('font_italic'), t.bool('font_caps'), t.bool('font_underline'), t.num('font_size')]).toEqual([true, true, false, 9]);
+  });
+
+  it('gives defaults for tag() values that are missing or not a number, and splits lists', () => {
+    const rs = ruleset("way { width: tag('w'); dashes: tag('d'); text: name; font-size: tag('s'); }");
+    const get = (tags: Record<string, string>) => rs.getStyles(new Way(1, tags), { ...tags }, 17);
+    expect(get({ d: '4,2', s: 'big' }).shapeStyles.default.arr('dashes')).toEqual([4, 2]);
+    expect(get({ d: '4,2', s: 'big' }).textStyles.default.num('font_size')).toBe(0);
+    expect(get({}).shapeStyles.default.num('width')).toBeNaN();
+  });
+
+  it('lists the images of points, fills and shields, and counts a fill image as a fill', () => {
+    const rs = ruleset('node { icon-image: a.png; } way { fill-image: b.png; } way { shield-image: c.png; } node { icon-image: circle; } way { text: name; }');
+    expect(rs.imageFiles()).toEqual(['a.png', 'b.png', 'c.png']);
+    expect(rs.getStyles(new Way(1), {}, 17).hasFills()).toBe(true);
+  });
+
+  it('refuses a property that the style does not have', () => {
+    expect(new Style('point').setPropertyFromString('width', '1')).toBe(false);
+  });
+});
+
 describe('MapCSS eval()', () => {
+  it('joins text and numbers with +', () => {
+    expect(new Expression('ref + 1').exec({ ref: 'A' })).toBe('A1');
+  });
+
   it('multiplies, divides, negates and groups', () => {
     expect(new Expression('(_width + 2) * 3 / 2').exec({ _width: 4 })).toBe(9);
     expect(new Expression('-_width').exec({ _width: 4 })).toBe(-4);

@@ -44,6 +44,11 @@ describe('multipolygon assembly', () => {
     expect(polys[1].inners[0][0].id).toBe(15);
   });
 
+  it('gives an inner ring that no outer contains to the first it overlaps, and leaves out one that lies in none', () => {
+    const g = build({ ...square(1, 0, 0, 2), ...square(5, 2, 0, 1), ...square(9, 9, 9, 1) }, { 20: ring(1), 21: ring(5), 22: ring(9) }, [[20, 'outer'], [21, 'inner'], [22, 'inner']]);
+    expect(multipolygonRings(g.relations.get(100)!).map(p => p.inners.map(i => i[0].id))).toEqual([[5]]);
+  });
+
   it('assembles an outer ring split over several ways, and counts an empty role as outer', () => {
     const g = build(square(1, 0, 0, 1), { 20: [1, 2], 21: [2, 3], 22: [3, 4, 1] }, [[20, 'outer'], [21, ''], [22, 'outer']]);
     const polys = multipolygonRings(g.relations.get(100)!);

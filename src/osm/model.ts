@@ -38,11 +38,6 @@ export abstract class Entity {
     this.remove(performAction);
   }
 
-  /** Whether the entity is deleted or has nothing left in it (Potlatch 3 Entity.isEmpty). */
-  isEmpty(): boolean {
-    return false;
-  }
-
   /** Mark the entity deleted or undeleted. */
   setDeletedState(isDeleted: boolean): void {
     this.deleted = isDeleted;
@@ -165,11 +160,6 @@ export class Node extends Entity {
   /** Latitude in Mercator projection, in which Potlatch 3 measures closeness (Potlatch 3 Node.latp). */
   get latp(): number {
     return 180 / Math.PI * Math.log(Math.tan(Math.PI / 4 + this.lat * (Math.PI / 180) / 2));
-  }
-
-  /** A node is empty once deleted. */
-  override isEmpty(): boolean {
-    return this.deleted;
   }
 
   /** Number of parent ways. */
@@ -296,8 +286,8 @@ export class Way extends Entity {
     return index;
   }
 
-  /** A way is empty once deleted or without nodes. */
-  override isEmpty(): boolean {
+  /** A way is empty once deleted or without nodes (Potlatch 3 Entity.isEmpty). */
+  isEmpty(): boolean {
     return this.deleted || this.nodes.length === 0;
   }
 
@@ -425,8 +415,8 @@ export class Relation extends Entity {
     performAction(new DeleteRelationAction(this, d => this.setDeletedState(d)));
   }
 
-  /** A relation is empty once deleted or without members. */
-  override isEmpty(): boolean {
+  /** A relation is empty once deleted or without members (Potlatch 3 Entity.isEmpty). */
+  isEmpty(): boolean {
     return this.deleted || this.members.length === 0;
   }
 
@@ -597,10 +587,11 @@ export class Graph {
       for (const n of entity.nodes) n.parents.delete(entity);
       entity.nodes = (e.nodes ?? []).flatMap(ref => this.nodes.get(ref) ?? []);
       for (const n of entity.nodes) n.parents.add(entity);
-    } else if (entity instanceof Relation) {
-      for (const m of entity.members) this.entity(m.type, m.ref)?.parents.delete(entity);
-      entity.members = e.members ?? [];
-      for (const m of entity.members) this.entity(m.type, m.ref)?.parents.add(entity);
+    } else {
+      const relation = entity as Relation;
+      for (const m of relation.members) this.entity(m.type, m.ref)?.parents.delete(relation);
+      relation.members = e.members ?? [];
+      for (const m of relation.members) this.entity(m.type, m.ref)?.parents.add(relation);
     }
   }
 

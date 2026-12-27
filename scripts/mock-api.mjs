@@ -34,7 +34,7 @@ export async function mockApi(page, handle = () => undefined) {
       const [, south] = url.searchParams.get('bbox').split(',').map(Number);
       name = south < 31.7 ? 'deadsea-map' : 'jerusalem';
     }
-    if (!name) return request.respond({ status: 404, contentType: 'text/plain', body: 'Not recorded' });
+    if (!name) return request.respond({ status: 404, contentType: 'text/plain', headers: { 'Access-Control-Allow-Origin': '*' }, body: 'Not recorded' });
     request.respond({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: fixture(name) });
   });
   return requests;

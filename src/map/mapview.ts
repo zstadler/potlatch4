@@ -23,9 +23,9 @@ export class MapView {
   map: MapLibreMap;
   renderer: Renderer;
   /** Mouse events for editing: presses and releases on the map, and moves while pressed or over the map. */
-  onMouse: (event: MapMouseEvent, entity: Entity | null) => void = () => {};
+  onMouse!: (event: MapMouseEvent, entity: Entity | null) => void;
   /** Draws on the layer above the data, such as the line being drawn. */
-  drawDrag: (ctx: CanvasRenderingContext2D) => void = () => {};
+  drawDrag!: (ctx: CanvasRenderingContext2D) => void;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private dragCanvas: HTMLCanvasElement;
@@ -188,7 +188,7 @@ export class MapView {
   /** Draw the layer above the data now. */
   private paintDrag(): void {
     const v = this.view();
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = window.devicePixelRatio;
     this.sizeCanvas(this.dragCanvas, v.width, v.height, dpr);
     this.dragCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.dragCtx.clearRect(0, 0, v.width, v.height);
@@ -243,7 +243,7 @@ export class MapView {
     if (!this.dirty && key === this.lastViewKey) return;
     this.lastViewKey = key;
     this.dirty = false;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = window.devicePixelRatio;
     this.sizeCanvas(this.canvas, v.width, v.height, dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.renderer.draw(this.ctx, v);

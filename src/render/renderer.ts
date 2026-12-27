@@ -336,8 +336,8 @@ export class Renderer {
           b.names.push(ctx => {
             const label = t.bool('font_caps') ? text.toUpperCase() : text;
             if (t.bool('text_center')) {
-              const c = this.centroid(points, isArea);
-              if (c) this.writeLabel(ctx, t, label, c[0], c[1]);
+              const c = this.centroid(points, isArea)!;
+              this.writeLabel(ctx, t, label, c[0], c[1]);
             } else {
               this.writeNameOnPath(ctx, t, label, points, t.num('text_offset') || 0);
             }
@@ -364,7 +364,6 @@ export class Renderer {
     const visible = polygons.filter(p => this.visible(p.outer, view));
     if (visible.length === 0) return;
     const proxy = rel.findMembersByRole('outer')[0] ?? rel.findMembersByRole('')[0];
-    if (!proxy) return;
     const { sl, tags } = this.styles(proxy, rel.tags, ['area'], view.zoom, true, this.areaStyleCache, rel);
     let layer = sl.layerOverride();
     if (isNaN(layer)) layer = tags.layer ? Math.min(Math.max(Number(tags.layer) || 0, MIN_LAYER), MAX_LAYER) : 0;
@@ -647,7 +646,7 @@ export class Renderer {
         if (left <= 0) {
           if (draw) {
             if (style === 'arrows') arrow(x, y, dx, dy, false);
-            else if (start) arrow(start[0], start[1], start[2], start[3], true);
+            else arrow(start![0], start![1], start![2], start![3], true);
             start = null;
           }
           draw = !draw;

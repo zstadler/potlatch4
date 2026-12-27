@@ -228,14 +228,10 @@ export abstract class ControllerState {
   selection: Entity[] = [];
 
   /** Act on a mouse event over `entity` (or over nothing) and return the next state. */
-  processMouseEvent(_event: MapMouseEvent, _entity: Entity | null): ControllerState {
-    return this;
-  }
+  abstract processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState;
 
   /** Act on a key press and return the next state, or null for a key that this state does not use. */
-  processKeyboardEvent(_event: KeyboardEvent): ControllerState | null {
-    return null;
-  }
+  abstract processKeyboardEvent(event: KeyboardEvent): ControllerState | null;
 
   /** Called when the state becomes current. */
   enterState(): void {}
@@ -865,7 +861,7 @@ export class DragWayNode extends ControllerState {
   private down: { x: number; y: number };
   private originalLat = 0;
   private originalLon = 0;
-  private dragstate: 'notDragging' | 'notMoved' | 'dragging';
+  private dragstate: 'notMoved' | 'dragging';
 
   /** Drag the node at `index` of `way`; with `newNode` and an index of -1, insert a node at the mouse first. */
   constructor(way: Way, index: number, event: { x: number; y: number }, newNode: boolean) {
@@ -899,10 +895,8 @@ export class DragWayNode extends ControllerState {
       }
       if (event.shiftKey && !this.isNew) return new DrawWay(this.controller.graph.createWay({}, [this.draggingNode], this.addAction), true, false);
       if (event.shiftKey && this.isNew) return new SelectedWayNode(this.parentWay, this.draggingIndex);
-      this.dragstate = 'notDragging';
       return selectOrEdit(this.parentWay, this.draggingIndex);
     } else if (event.type === 'move') {
-      if (this.dragstate === 'notDragging') return this;
       if (this.dragstate === 'notMoved' && Math.abs(this.down.x - event.x) < DRAG_TOLERANCE && Math.abs(this.down.y - event.y) < DRAG_TOLERANCE) return this;
       if (this.dragstate === 'notMoved') this.controller.startDrag(this.draggingNode.parentWays);
       this.dragstate = 'dragging';
@@ -1074,7 +1068,7 @@ export class DrawWay extends SelectedWay {
         this.appendNode(entity, this.addAction);
         this.lastClick = entity;
         if (way.nodes[0] === way.nodes[way.nodes.length - 1]) return new SelectedWay(way);
-      } else if (entity instanceof Way) {
+      } else {
         let node: Node;
         if (entity === way) {
           const undo = new CompositeUndoableAction('Insert node');
@@ -1167,26 +1161,16 @@ export class DrawWay extends SelectedWay {
     if (way.nodes.length === 1) return this.keyExitDrawing();
     const undo = new CompositeUndoableAction('Remove node');
     let node: Node;
-    let newDraw: number;
-    let state: ControllerState;
     if (this.editEnd) {
       node = way.nodes[way.nodes.length - 1];
       way.removeNodeByIndex(way.nodes.length - 1, undo.push);
-      newDraw = way.nodes.length - 2;
     } else {
       node = way.nodes[0];
       way.removeNodeByIndex(0, undo.push);
-      newDraw = 0;
     }
     if (node.numParentWays === 1 && way.hasOnceOnly(node) && !node.hasInterestingTags()) node.remove(undo.push);
-    if (newDraw >= 0 && newDraw <= way.nodes.length - 2) {
-      state = this;
-    } else {
-      way.remove(undo.push);
-      state = new NoSelection();
-    }
     performAction(undo);
-    return state;
+    return this;
   }
 
   /** Add the next node of the way that the last two nodes drawn follow (Potlatch 3 DrawWay.followWay). */

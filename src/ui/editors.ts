@@ -173,8 +173,8 @@ function parseSpeed(speed: string): { scalar: number; unit: string } | null {
 
 /** A speed as it is tagged: km/h without a unit (Potlatch 3 SpeedChoice.value). */
 function normalSpeed(speed: string): string {
-  const s = parseSpeed(speed);
-  return s ? `${s.scalar}${s.unit === 'km/h' ? '' : ` ${s.unit}`}` : speed;
+  const s = parseSpeed(speed)!;
+  return `${s.scalar}${s.unit === 'km/h' ? '' : ` ${s.unit}`}`;
 }
 
 /** Whether a tag value is a speed (Potlatch 3 SpeedChoice.isTagMatch). */

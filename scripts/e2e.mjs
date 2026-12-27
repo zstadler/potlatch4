@@ -216,6 +216,12 @@ try {
     for (let y = v.height / 2; y < v.height - 40; y += 10) for (let x = v.width / 2; x < v.width - 40; x += 10) if (!renderer.hitTest(x, y)) return { x, y };
     return null;
   });
+  const relationTags = () => p.evaluate(() => Object.keys(window.p4.graph.relations.get(9351124).tags).length);
+  const tagCount = await relationTags();
+  await p.keyboard.press('0');
+  const untagged = await relationTags();
+  await p.keyboard.press('z');
+  check('with the relation selected, 0 removes its tags and Z brings them back', tagCount > 10 && untagged === 0 && (await relationTags()) === tagCount, `${tagCount}, ${untagged}`);
   await p.mouse.move(mapBox2.x + nothing.x - 20, mapBox2.y + nothing.y);
   await p.mouse.click(mapBox2.x + nothing.x, mapBox2.y + nothing.y);
   check('with the relation selected, a click where nothing is deselects it', await p.evaluate(() => window.p4.controller.state.selection.length === 0), JSON.stringify(nothing));
@@ -424,7 +430,9 @@ try {
   await frame();
   e = await edit();
   check('a double click whose second click comes before the first node is drawn still adds a POI, not a way', e.state === 'SelectedPOINode' && e.ways.length === 0 && e.nodes === 1, JSON.stringify(e));
-  await key('Delete');
+  await key('Backspace');
+  e = await edit();
+  check('Backspace deletes the selected POI too', e.state === 'NoSelection' && e.nodes === 0, JSON.stringify(e));
 
   const d1 = await freeNear({ x: 300, y: 600 });
   const d2 = await freeNear({ x: d1.x + 60, y: d1.y });
@@ -432,9 +440,9 @@ try {
   await click(d1);
   await click(d2);
   await click(d3);
-  await key('Backspace');
+  await key('Delete');
   e = await edit();
-  check('Backspace while drawing takes back the last node', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0].length === 2 && e.nodes === 2, JSON.stringify(e));
+  check('Delete while drawing takes back the last node', e.state === 'DrawWay' && e.ways.length === 1 && e.ways[0].length === 2 && e.nodes === 2, JSON.stringify(e));
   await key('Escape');
   e = await edit();
   check('Esc ends the way, leaving it selected', e.state === 'SelectedWay' && e.ways.length === 1, JSON.stringify(e));
@@ -602,6 +610,10 @@ try {
   await key('Delete');
   check('Delete deletes the selected node of a way', await p.evaluate(i => window.p4.graph.nodes.get(i).deleted, nodes0[2]) && (await edit()).state === 'SelectedWay');
   await key('z');
+  await click(await at(nodes0[2]));
+  await key('Backspace');
+  check('Backspace deletes the selected node of a way too', await p.evaluate(i => window.p4.graph.nodes.get(i).deleted, nodes0[2]) && (await edit()).state === 'SelectedWay');
+  await key('z');
 
   await click(await onWay(way), ['Shift']);
   e = await edit();
@@ -687,9 +699,9 @@ try {
   }, [way, nodes0[2]]);
   check('undoing and redoing a way started from a node keeps them linked, unlike Potlatch 3', linked.nodes?.[0] === nodes0[2] && linked.nodes.length === 2 && linked.linked, JSON.stringify(linked));
   await selectWay(way);
-  await key('Delete', true);
+  await key('Backspace', true);
   const kept = await p.evaluate(n => window.p4.graph.nodes.get(n).deleted, nodes0[2]);
-  check('deleting the old way then keeps the node the new way uses, so the upload has no missing node', !kept);
+  check('deleting the old way with Shift+Backspace then keeps the node the new way uses, so the upload has no missing node', !kept);
   await p.close();
 
   /**
@@ -843,20 +855,21 @@ try {
     check('Shift+click on the way with one of its nodes selected adds a node there and selects it', inserted.length === 5 && e.state === 'SelectedWayNode' && e.selected[0] === `node/${inserted[3]}`, JSON.stringify({ e, inserted }));
     await hover({ x: 520, y: 300 });
     await key('o');
+    await key('x');
     const dragging = (await edit()).state;
     await click({ x: 520, y: 300 });
     const replaced = await wayNodes(wa.way);
     const replacement = await at(replaced[3]);
     e = await edit();
-    check('O replaces the selected node with a new one at the mouse, to be dragged, as in Potlatch 3', dragging === 'DragWayNode' && replaced[3] !== inserted[3] && Math.hypot(replacement.x - 520, replacement.y - 300) < 1
+    check('O replaces the selected node with a new one at the mouse, to be dragged, which other keys do not stop, as in Potlatch 3', dragging === 'DragWayNode' && replaced[3] !== inserted[3] && Math.hypot(replacement.x - 520, replacement.y - 300) < 1
       && await p.evaluate(n => window.p4.graph.nodes.get(n).deleted, inserted[3]) && e.selected[0] === `node/${replaced[3]}`, JSON.stringify({ dragging, replaced, replacement, e }));
     await key('z');
     check('Z puts the old node back', same(await wayNodes(wa.way), inserted), JSON.stringify(await wayNodes(wa.way)));
     await click(await between(wa.nodes[0], poi));
-    await key('.');
+    await key(',');
     await key('x');
     e = await edit();
-    check('X at the end of a way splits nothing', e.state === 'SelectedWayNode' && same(await wayNodes(wa.way), inserted) && e.wayIds.length === 1, JSON.stringify(e));
+    check('"," with a way selected selects its first node, and X at the end of a way splits nothing', e.state === 'SelectedWayNode' && e.selected[0] === `node/${inserted[0]}` && same(await wayNodes(wa.way), inserted) && e.wayIds.length === 1, JSON.stringify(e));
     const pw = await makeWay([[200, 400], [300, 400], [400, 450], [300, 500]]);
     await p.evaluate(([w, n]) => window.p4.graph.ways.get(w).appendNode(window.p4.graph.nodes.get(n), window.p4.undo.addAction), [pw.way, pw.nodes[1]]);
     await frame();
@@ -887,6 +900,25 @@ try {
     await new Promise(r => setTimeout(r, 700));
     e = await edit();
     check('N shows the other end of the selected way, and N with its node selected goes back to its first node and selects the way, as in Potlatch 3', lastShown && await inView(wl.nodes[0]) && e.state === 'SelectedWay' && e.selected[0] === `way/${wl.way}`, JSON.stringify(e));
+    const wv = await makeWay([[60, 120], [120, 120], [180, 120]]);
+    await frame();
+    /** Select the way's first node and pass a mouse release over its node `index` straight to the controller, as comes only after a press elsewhere. */
+    const releaseOnNode = async (index, shiftKey) => {
+      await click(await between(wv.nodes[0], wv.nodes[1]));
+      await key('.');
+      return p.evaluate(([n, shiftKey]) => {
+        const { controller, graph, view } = window.p4;
+        const node = graph.nodes.get(n);
+        const q = view.map.project([node.lon, node.lat]);
+        controller.mouseEvent({ type: 'up', x: q.x, y: q.y, lat: node.lat, lon: node.lon, shiftKey, ctrlKey: false, altKey: false }, node);
+        return { state: controller.state.constructor.name, selected: controller.state.selection.map(x => x.id), way: controller.state.selectedWay?.nodes.map(x => x.id) };
+      }, [wv.nodes[index], shiftKey]);
+    };
+    const released = await releaseOnNode(1, false);
+    const shiftReleased = await releaseOnNode(1, true);
+    check('with a node of a way selected, a mouse release on another node of the way selects that node, and with Shift starts a way from it, as in Potlatch 3',
+      released.state === 'SelectedWayNode' && same(released.selected, [wv.nodes[1]]) && shiftReleased.state === 'DrawWay' && same(shiftReleased.way, [wv.nodes[1]]), JSON.stringify({ released, shiftReleased }));
+    await key('Escape');
     await p.evaluate(() => window.p4.controller.select([]));
     await p.evaluate(() => window.p4.view.map.jumpTo({ center: [0.001, 0.001] }));
     await frame();
@@ -1049,6 +1081,55 @@ try {
     const skippingBack = await follow(2, 0, 1);
     check('F follows the closed way back past its first node, and on from two of its nodes that are not next to each other, in either direction', same(backwards, [2, 1, 0, 3]) && same(skipping, [0, 2, 3]) && same(skippingBack, [2, 0, 3]),
       JSON.stringify({ backwards, skipping, skippingBack }));
+    await p.evaluate(() => {
+      const r = window.p4.renderer;
+      window.labels = [];
+      for (const m of ['writeLabel', 'writeNameOnPath']) {
+        const draw = r[m].bind(r);
+        r[m] = (ctx, t, text, ...rest) => {
+          window.labels.push({ m, text, at: rest.filter(v => typeof v === 'number') });
+          return draw(ctx, t, text, ...rest);
+        };
+      }
+      window.p4.controller.select([]);
+    });
+    /** Create a closed way through map pixels and return its id and node ids. */
+    const makeRing = async (pts, tags = {}) => {
+      const ring = await makeWay(pts, tags);
+      await p.evaluate(([w, n]) => window.p4.graph.ways.get(w).appendNode(window.p4.graph.nodes.get(n), window.p4.undo.addAction), [ring.way, ring.nodes[0]]);
+      return ring;
+    };
+    /** Create a multipolygon of the rings with `tags`, the first ring outer and the others inner. */
+    const makeMultipolygon = (rings, tags) => p.evaluate(([ws, tags]) => window.p4.graph.createRelation({ type: 'multipolygon', ...tags },
+      ws.map((w, i) => ({ type: 'way', ref: w, role: i === 0 ? 'outer' : 'inner' })), window.p4.undo.addAction).id, [rings.map(r => r.way), tags]);
+    /** The colour of the data canvas at map pixels. */
+    const pixel = q => p.evaluate(([x, y]) => [...window.p4.view.canvas.getContext('2d').getImageData(x, y, 1, 1).data], [q.x, q.y]);
+    const tower = await makePOI([520, 400], { power: 'tower' });
+    const dam = await makeWay([[470, 450], [540, 450], [610, 450]], { waterway: 'dam', name: 'Dam' });
+    await makeMultipolygon([await makeRing([[470, 490], [610, 490], [610, 560], [470, 560]])], { landuse: 'retail', highway: 'footway', name: 'Shops path' });
+    await makeMultipolygon([await makeRing([[-300, -200], [200, -200], [200, -20], [-20, -20], [-20, 300], [-300, 300]])], { landuse: 'military', name: 'Base' });
+    const outer = await makeRing([[250, 60], [450, 60], [450, 170], [250, 170]]);
+    const inner = await makeRing([[300, 90], [400, 90], [400, 140], [300, 140]]);
+    await makeMultipolygon([outer, inner], { landuse: 'residential' });
+    await new Promise(r => setTimeout(r, 300));
+    await frame();
+    const t = await at(tower);
+    const crossPixels = [await pixel(t), await pixel({ x: t.x + 2, y: t.y + 2 }), await pixel({ x: t.x + 3, y: t.y })];
+    const red = c => c[3] > 200 && c[0] > 200 && c[1] < 120 && c[2] < 120;
+    check('a power tower is drawn as a red cross', red(crossPixels[0]) && red(crossPixels[1]) && !red(crossPixels[2]), JSON.stringify(crossPixels));
+    const labels = await p.evaluate(() => window.labels);
+    const damMiddle = await at(dam.nodes[1]);
+    const damLabel = labels.find(l => l.text === 'Dam');
+    check('a dam\'s name is written at its middle node', damLabel?.m === 'writeLabel' && Math.hypot(damLabel.at[0] - damMiddle.x, damLabel.at[1] - damMiddle.y) < 1, JSON.stringify(damLabel));
+    check('a filled multipolygon whose style writes names along lines has its name written along its outline', labels.some(l => l.text === 'Shops path' && l.m === 'writeNameOnPath'), JSON.stringify(labels.map(l => l.text)));
+    check('an area that surrounds only the corner outside the view gets no label', !labels.some(l => l.text === 'Base'));
+    const innerEdge = await between(inner.nodes[0], inner.nodes[1]);
+    const inHole = { x: innerEdge.x, y: innerEdge.y + 3 };
+    const innerBefore = await pixel(inHole);
+    await click(await between(outer.nodes[0], outer.nodes[3]));
+    const innerSelected = await pixel(inHole);
+    const yellow = c => c[3] > 100 && c[0] > 200 && c[1] > 200 && c[2] < 100;
+    check('selecting an outer way also highlights the inner ways of its multipolygon, as in Potlatch 3', (await edit()).selected[0] === `way/${outer.way}` && innerBefore[3] === 0 && yellow(innerSelected), JSON.stringify({ innerBefore, innerSelected }));
     await p.evaluate(([w, r]) => window.p4.controller.select([window.p4.graph.ways.get(w), window.p4.graph.relations.get(r)]), [wa.way, route]);
     await frame();
     check('the sidebar says when several objects including a relation are selected, as in Potlatch 3', (await p.$eval('#sidebar', el => el.textContent)).includes('You have selected multiple items.'));
@@ -1997,6 +2078,20 @@ try {
   check('a changeset that cannot be closed says so, and the save goes on in a new one', closeFailed === "Couldn't close changeset" && calls('changeset/105/close').length === 1
     && calls('changeset/106/upload').length === 1, closeFailed);
   await tagWay(residential, 'surface', 'sand');
+  await sp.evaluate(() => {
+    window.storage = Object.getOwnPropertyDescriptor(window, 'localStorage') ?? Object.getOwnPropertyDescriptor(Window.prototype, 'localStorage');
+    window.blocked = { configurable: true, get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } };
+    Object.defineProperty(window, 'localStorage', window.blocked);
+  });
+  await sKey('s');
+  const askedAgain = await waitFor(async () => (await dialogText()).includes('a long way away'));
+  await sp.click('dialog .sd-remember input');
+  await clickDialog('No');
+  const loginAsked = await waitFor(async () => (await dialogText()).includes('Log in to'));
+  await sp.keyboard.press('Escape');
+  await sTick();
+  await sp.evaluate(() => Object.defineProperty(window, 'localStorage', window.storage));
+  check('with site storage blocked after loading, saving asks again about the far-away changeset and for a login, without failing', askedAgain && loginAsked && (await dialogText()) === '', await dialogText());
   await sp.click('#options');
   await sp.click('#forget-answers');
   check('Forget remembered answers clears it', await sp.evaluate(() => localStorage.getItem('potlatch4.afar_answer')) === null);
@@ -2021,9 +2116,24 @@ try {
   await denied.goto(`http://localhost:1422/land.html?error=access_denied&error_description=${encodeURIComponent('The resource owner denied the request.')}&state=${deniedState}`).catch(() => {});
   check('a login refused on the OSM page is reported with the reason it gives', await waitFor(async () => (await sStatus()) === 'The resource owner denied the request.') && (await dialogText()) === '', await sStatus());
   if (!denied.isClosed()) await denied.close();
+  await sp.evaluate(() => Object.defineProperty(window, 'localStorage', window.blocked));
+  await sKey('s');
+  await waitFor(async () => new URL(await sp.evaluate(() => window.loginUrl)).searchParams.get('state') !== deniedState);
+  const unstoredState = new URL(await sp.evaluate(() => window.loginUrl)).searchParams.get('state');
+  const unstored = await browser.newPage();
+  await unstored.goto(`http://localhost:1422/land.html?code=c0de&state=${unstoredState}`).catch(() => {});
+  const unstoredSave = await waitFor(async () => (await dialogText()).includes('Save Changes'));
+  if (!unstored.isClosed()) await unstored.close();
+  await clickDialog('Cancel');
+  await sp.evaluate(() => Object.defineProperty(window, 'localStorage', window.storage));
+  check('a login while site storage is blocked goes on to the Save dialog without being stored', unstoredSave && await sp.evaluate(() => localStorage.getItem('potlatch4.token.live')) === null, String(unstoredSave));
   await sp.evaluate(() => { window.open = () => null; });
   await sKey('s');
   check('a login window blocked by the browser is reported', await waitFor(async () => (await sStatus()) === 'The login window was blocked by the browser.'), await sStatus());
+  // Cancel the first reload, to keep the coverage of the code that starts it.
+  await sp.evaluate(() => navigation.addEventListener('navigate', e => e.preventDefault(), { once: true }));
+  sp.once('dialog', d => d.accept());
+  await sp.select('#server', 'dev');
   await keepCoverage(sp);
   sp.once('dialog', d => d.accept());
   await Promise.all([sp.waitForNavigation(), sp.select('#server', 'dev')]);
@@ -2057,7 +2167,7 @@ try {
   const narrowest = await dragDivider(20);
   check('dragging the divider resizes the sidebar, down to 120 pixels', widened === 500 && narrowest === 120, `${widened}, ${narrowest}`);
   await qp.close();
-  const { p: pp } = await open('?bg=none&zoom=18&lat=31.7770&lon=35.2165');
+  const { p: pp } = await open('?bg=none&zoom=16&lat=31.6121&lon=35.5649');
   const far = await pp.evaluate(() => {
     const elements = [{ type: 'node', id: 9e9, lat: 10, lon: 10, version: 1 }, { type: 'node', id: 9e9 + 1, lat: 10.001, lon: 10, version: 1 }];
     for (let i = 0; i < 3000; i++) elements.push({ type: 'way', id: 9e9 + i, version: 1, nodes: [9e9, 9e9 + 1] });
@@ -2067,8 +2177,13 @@ try {
   });
   await pp.evaluate(() => window.p4.view.map.panBy([100, 0], { animate: false }));
   await settle(pp);
-  const purged = await pp.evaluate(() => ({ ways: window.p4.graph.ways.size, kept: window.p4.graph.ways.has(9e9), other: window.p4.graph.ways.has(9e9 + 1), here: window.p4.graph.ways.has(4719645) }));
-  check('with more than 3000 ways loaded, moving the map forgets the ways out of view, except the selected one', far > 3000 && purged.kept && !purged.other && purged.here && purged.ways < 200, JSON.stringify({ far, purged }));
+  const purged = await pp.evaluate(() => {
+    const { graph } = window.p4;
+    const lake = graph.relations.get(9351124).members;
+    return { ways: graph.ways.size, kept: graph.ways.has(9e9), other: graph.ways.has(9e9 + 1), lake: lake.filter(m => graph.ways.has(m.ref)).length, members: lake.length };
+  });
+  check('with more than 3000 ways loaded, moving the map forgets the ways out of view, except the selected one and the whole lake in view', far > 3000 && purged.kept && !purged.other
+    && purged.lake === purged.members && purged.ways < 200, JSON.stringify({ far, purged }));
   await pp.close();
   const failing = (request, url) => (url.pathname.endsWith('/map.json') || url.hostname === 'osmlab.github.io'
     ? { status: 500, contentType: 'text/plain', headers: { 'Access-Control-Allow-Origin': '*' }, body: 'Server down' } : undefined);
@@ -2078,10 +2193,492 @@ try {
   check('a download that fails says so in the status bar, and without the imagery index the background menu has the built-in sources', failedLoad === 'Load failed: OSM API 500: Server down'
     && builtIn[0] === 'none' && builtIn.includes('osm') && !builtIn.includes('EsriWorldImagery'), `${failedLoad}; ${builtIn.join(', ')}`);
   await fp1.close();
+  const { p: rp } = await open('?bg=none&id=r9351124,w999');
+  const missing = await rp.$eval('#status', el => el.textContent);
+  await rp.evaluate(() => window.p4.view.map.panBy([100, 0], { animate: false }));
+  await settle(rp);
+  const afterMove = await rp.$eval('#status', el => el.textContent);
+  check('an object in the address that cannot be downloaded is reported in the status bar, also after the map fits the others, until the map moves',
+    missing === 'Load failed: OSM API 404: Not recorded | Zoom in to download' && afterMove === 'Zoom in to download', `${missing}; then "${afterMove}"`);
+  await rp.close();
   const { p: ap, requests: aRequests } = await open('?bg=none&zoom=17&lat=0&lon=179.9995');
   const boxes = aRequests.filter(r => r.startsWith('map.json')).map(r => new URLSearchParams(r.split('?')[1]).get('bbox').split(',').map(Number));
   check('a view across the antimeridian downloads the parts on both sides of it', boxes.length === 2 && boxes.some(b => b[0] > 179.99 && b[2] === 180) && boxes.some(b => b[0] === -180 && b[2] < -179.99), JSON.stringify(boxes));
   await ap.close();
+  {
+    // The panel, its dialogs and the editors, on an empty map and with a map features file of its own.
+    const { p: u } = await open('?bg=none&zoom=14&lat=31.7770&lon=35.2165');
+    const ev = (f, ...args) => u.evaluate(f, ...args);
+    const wait = () => ev(() => new Promise(r => setTimeout(() => requestAnimationFrame(() => r()), 30)));
+    const panel = () => ev(() => document.getElementById('sidebar').innerText.replace(/\s+/g, ' ').trim());
+    const dialogs = () => ev(() => [...document.querySelectorAll('dialog[open]')].map(d => d.querySelector('.tv-title span').textContent).join());
+    const press = async k => {
+      await ev(() => document.activeElement?.blur?.());
+      await u.keyboard.press(k);
+      await wait();
+    };
+    /** Click the last element with this selector and text, in the top dialog if one is open. */
+    const clickText = async (selector, text) => {
+      await ev(([s, t]) => [...([...document.querySelectorAll('dialog[open]')].at(-1) ?? document).querySelectorAll(s)].findLast(e => e.textContent === t).click(), [selector, text]);
+      await wait();
+    };
+    /** Send an event to the nth element with this selector. */
+    const send = async (selector, type, n = 0) => {
+      await ev(([s, t, i]) => document.querySelectorAll(s)[i].dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true })), [selector, type, n]);
+      await wait();
+    };
+    /** Type into the nth field with this selector instead of what it has, and press Tab. */
+    const fill = async (selector, text, n = 0) => {
+      const el = (await u.$$(selector))[n];
+      await el.focus();
+      await el.evaluate(i => i.select());
+      if (text) await u.keyboard.type(text);
+      else await u.keyboard.press('Backspace');
+      await u.keyboard.press('Tab');
+      await wait();
+    };
+    const node = (tags, lat = 31.777, lon = 35.2165) => ev(([t, la, lo]) => window.p4.graph.createNode(t, la, lo, window.p4.undo.addAction).id, [tags, lat, lon]);
+    const relation = (tags, members) => ev(([t, ms]) => window.p4.graph.createRelation(t, ms.map(([type, ref, role]) => ({ type, ref, role })), window.p4.undo.addAction).id, [tags, members]);
+    const select = async (...refs) => {
+      await ev(rs => window.p4.controller.select(rs.map(([t, i]) => window.p4.graph.entity(t, i))), refs);
+      await wait();
+    };
+    const tags = (t, i) => ev(([t, i]) => window.p4.graph.entity(t, i).tags, [t, i]);
+    const members = r => ev(r => window.p4.graph.relations.get(r).members.map(m => `${m.ref}:${m.role}`).join(), r);
+    /** Use a map features file with these contents. */
+    const features = xml => ev(async x => {
+      const { loadMapFeatures } = await import('/src/presets/mapfeatures.ts');
+      window.p4.tagViewer.setMapFeatures(await loadMapFeatures('x', async () => x));
+    }, xml);
+
+    await press('t');
+    await press('t');
+    const simpleEmpty = await panel();
+    await press('+');
+    check('with nothing selected, T and + show nothing', simpleEmpty === '' && await panel() === '');
+
+    const a = await node({ a: '1', b: '2' });
+    await select(['node', a]);
+    await send('#sidebar input.tv-key', 'dblclick');
+    await fill('#sidebar input.tv-key', ' a');
+    check('double-clicking a field adds no row, and spaces around a key change nothing', JSON.stringify(await tags('node', a)) === '{"a":"1","b":"2"}' && !(await panel()).includes('new tag'), await panel());
+    await ev(() => {
+      const key = document.querySelectorAll('#sidebar input.tv-key')[1];
+      key.value = 'c';
+      key.dispatchEvent(new Event('change'));
+    });
+    await wait();
+    await fill('#sidebar input.tv-value', '');
+    check('emptying a value deletes the tag', JSON.stringify(await tags('node', a)) === '{"c":"2"}', JSON.stringify(await tags('node', a)));
+    await press('+');
+    await fill('#sidebar input.tv-value', 'x', 1);
+    const halfRow = JSON.stringify(await tags('node', a));
+    await fill('#sidebar input.tv-key', 'n', 1);
+    check('a new row becomes a tag once it has both a value and a key, in either order', halfRow === '{"c":"2"}' && JSON.stringify(await tags('node', a)) === '{"c":"2","n":"x"}', `${halfRow} ${JSON.stringify(await tags('node', a))}`);
+    await press('+');
+    await clickText('#sidebar .tv-links a', 'Delete');
+    const rowGone = await ev(() => document.querySelectorAll('#sidebar input.tv-key').length);
+    await press('+');
+    await (await u.$('#sidebar input.tv-key')).focus();
+    await ev(() => {
+      const del = [...document.querySelectorAll('#sidebar .tv-links a')].find(e => e.textContent === 'Delete');
+      del.click();
+      del.click();
+    });
+    await wait();
+    check('Delete removes the selected new row, or the selected tag beside one, and a quick second click removes nothing more', rowGone === 2 && JSON.stringify(await tags('node', a)) === '{"n":"x"}', `${rowGone} ${JSON.stringify(await tags('node', a))}`);
+
+    await send('#sidebar .tv-relations th', 'dblclick');
+    const none = await ev(() => document.querySelector('dialog p').textContent);
+    await clickText('button', '×');
+    check('double-clicking the relations grid opens the relations to add to, which says when there are none', none === 'No relations available' && await dialogs() === '', none);
+    const b = await node({ name: 'B' });
+    await select(['node', a], ['node', b]);
+    await clickText('#sidebar .tv-links a', 'Add to');
+    await clickText('button', 'New Relation...');
+    const r1 = await ev(() => Math.min(...window.p4.graph.relations.keys()));
+    check('New Relation makes a relation of all the selected objects and opens its editor', await members(r1) === `${a}:,${b}:` && await dialogs() === 'Edit Relation', `${await members(r1)} ${await dialogs()}`);
+    await features('<mapFeatures/>');
+    const outer = await relation({ type: 'x<y>' }, [['relation', r1, ''], ['node', a, '']]);
+    await ev(r => window.p4.graph.relations.get(r).setTag('name', 'One', window.p4.undo.addAction), r1);
+    await wait();
+    await clickText('.tv-bar a', 'Advanced');
+    await ev(() => document.querySelector('dialog .tv-relations .tv-description').ondblclick());
+    const nested = await dialogs();
+    await ev(() => document.querySelector('dialog[open]').close());
+    await wait();
+    check('closing a relation\'s editor also closes the editor opened from it', nested === 'Edit Relation,Edit Relation' && await dialogs() === '', `${nested}; ${await dialogs()}`);
+    await select(['node', a]);
+    const described = await ev(() => [...document.querySelectorAll('#sidebar .tv-description')].map(d => d.textContent));
+    check('a relation\'s description shows its tags as text', described.join() === ' One,x<y>', described.join());
+    await send('#sidebar .tv-description', 'dblclick', 0);
+    await send('#sidebar .tv-description', 'dblclick', 1);
+    const reopened = await ev(() => `${document.querySelectorAll('dialog[open]').length} ${document.querySelector('dialog .tv-id b').textContent}`);
+    await ev(r => window.p4.graph.relations.get(r).remove(window.p4.undo.addAction), outer);
+    await wait();
+    check('opening another relation\'s editor replaces the open one, and deleting its relation closes it', reopened === `1 ${outer}` && await dialogs() === '', `${reopened}; ${await dialogs()}`);
+
+    await select(['node', a]);
+    await send('#sidebar .tv-menu-button', 'click');
+    await u.mouse.click(700, 500);
+    const menuLeft = await ev(() => document.querySelectorAll('.tv-menu').length);
+    await select(['node', a]);
+    await send('#sidebar .tv-menu-button', 'click');
+    u.once('dialog', d => d.dismiss());
+    await clickText('.tv-menu div', 'Delete relation');
+    check('a click elsewhere closes the relation actions menu, and Cancel keeps the relation', menuLeft === 0 && !(await ev(r => window.p4.graph.relations.get(r).deleted, r1)), String(menuLeft));
+    await send('#sidebar .tv-relations tbody tr', 'click');
+    await ev(r => window.p4.graph.relations.get(r).removeMemberByIndex(0, window.p4.undo.addAction), r1);
+    await wait();
+    await clickText('#sidebar .tv-links a', 'Remove from');
+    check('Remove from does nothing once the row it was for has gone', await members(r1) === `${b}:`, await members(r1));
+    await select(['node', a], ['node', b]);
+    await clickText('#sidebar .tv-links a', 'Add to');
+    await u.select('dialog select', String(r1));
+    await clickText('dialog button', 'Select');
+    const bothIn = await members(r1);
+    const c = await node({});
+    await ev(([r, n]) => window.p4.graph.relations.get(r).appendMember({ type: 'node', ref: n, role: '' }, window.p4.undo.addAction), [r1, c]);
+    await wait();
+    await send('#sidebar .tv-relations .tv-delete', 'click');
+    check('several objects are added to a relation, and removed from it, together', bothIn === `${b}:,${a}:` && await members(r1) === `${c}:`, `${bothIn}; ${await members(r1)}`);
+
+    /** Load a relation by its id from the Add to dialog. */
+    const load = async id => {
+      await clickText('#sidebar .tv-links a', 'Add to');
+      await clickText('dialog button', 'Load Relation...');
+      if (id) await u.keyboard.type(id);
+      await u.keyboard.press('Enter');
+      await settle(u);
+    };
+    await select(['node', a]);
+    await load('');
+    await load('999');
+    const notLoaded = await ev(n => [window.p4.graph.nodes.get(n).parents.size, document.getElementById('status').textContent], a);
+    await load('9351124');
+    const loaded = await ev(n => window.p4.graph.nodes.get(n).parentRelations.map(r => r.id).join(), a);
+    check('Load Relation downloads a relation and adds the object to it, but not without an id or when the download fails', notLoaded[0] === 0 && notLoaded[1].startsWith('Load failed: OSM API 404') && loaded === '9351124', `${notLoaded.join()}; ${loaded}`);
+    await press('t');
+    await select(['relation', 9351124]);
+    await features('<mapFeatures><category id="c" name="Water"/><feature name="Lake"><category>c</category><area/><tag k="natural" v="water"/></feature></mapFeatures>');
+    await wait();
+    await clickText('#sidebar button', 'Lake');
+    const areaTiles = await ev(() => [...document.querySelectorAll('.fm-tile')].map(t => t.innerText).join());
+    await u.keyboard.press('Escape');
+    check('the feature menu of a multipolygon has the features of areas', areaTiles === 'Lake', areaTiles);
+
+    await select(['relation', r1]);
+    await clickText('#sidebar .tv-bar a', 'Members');
+    await fill('#sidebar .tv-members input', 'stop');
+    const roleSet = await members(r1);
+    await ev(() => {
+      const row = document.querySelector('#sidebar .tv-members tbody tr');
+      const dataTransfer = new DataTransfer();
+      row.dispatchEvent(new DragEvent('dragstart', { dataTransfer }));
+      row.dispatchEvent(new DragEvent('drop', { dataTransfer, cancelable: true }));
+    });
+    await select(['node', a]);
+    const afterMembers = await ev(() => document.querySelector('#sidebar .tv-bar .current').textContent);
+    check('the Members tab sets a role, and an object that is not a relation then shows the Advanced tab', roleSet === `${c}:stop` && await members(r1) === roleSet && afterMembers === 'Advanced', `${roleSet}; ${afterMembers}`);
+
+    await press('t');
+    /** The Simple tab's summary for a node with `tags` in relations with these tags. */
+    const summary = async (nodeTags, ...relations) => {
+      const n = await node(nodeTags);
+      for (const t of relations) await relation(t, [['node', n, '']]);
+      await select(['node', n]);
+      return ev(() => document.querySelector('.tv-feature-summary').innerText.replace(/\s+/g, ' '));
+    };
+    const summaries = [await summary({ amenity: 'zoo', x: '1' }), await summary({ name: 'N' }), await summary({}, { type: 'site', name: 'S' }, { type: 'site' }, { ref: '7' }, {})];
+    check('the summary counts one other tag, and names relations by type, name or ref', summaries.join('|') === 'Tags: amenity=zoo; and 1 other tag (edit)|Tags: N (edit)|Tags: none Relations: site (S); site; 7; unknown (edit)', summaries.join('|'));
+
+    await features(`<mapFeatures><category id="c" name="Things"/>
+      <feature name="Thing"><category>c</category><point/><tag k="thing" v="yes"/>
+        <input type="freetext" key="name" name="Name" presence="always"/><input type="checkbox" key="box" name="Box" presence="always"/>
+        <input type="number" key="num" name="Num" presence="always" minimum="1" maximum="9"/><input type="slider" key="slide" name="Slide" presence="always" minimum="1" maximum="5" default="3" labels="low,high"/>
+        <input type="choice" key="pick" name="Pick" presence="always"><choice value="p" text="P"/><choice value="q" text="Q"/></input>
+        <input type="freetext" key="odd" name="Odd" category="Odd" subcategory="Sub"/><input type="freetext" key="det" name="Det" category="Details"/></feature>
+      <feature><category>c</category><point/><within entity="relation" k="group"/></feature></mapFeatures>`);
+    const thing = await node({ thing: 'yes', name: 'T', box: 'maybe' });
+    await select(['node', thing]);
+    const boxNote = await ev(() => document.querySelector('#sidebar .ed-check').textContent);
+    const toggle = async () => { await (await u.$('#sidebar .ed-check input')).click(); await wait(); };
+    await toggle();
+    const boxOn = (await tags('node', thing)).box;
+    await toggle();
+    check('a check box shows a value that is neither yes nor no as such, and sets yes and no', boxNote === 'Not yes/no' && boxOn === 'yes' && (await tags('node', thing)).box === 'no', `${boxNote} ${boxOn}`);
+    await fill('#sidebar .ed-text input', '');
+    await (await u.$('#sidebar .ed-number input')).focus();
+    await u.keyboard.type('-');
+    await ev(() => document.querySelector('#sidebar .ed-number input').dispatchEvent(new Event('change')));
+    const badNumber = await ev(() => document.querySelector('#sidebar .ed-number input').value);
+    await fill('#sidebar .ed-number input', '4');
+    const goodNumber = (await tags('node', thing)).num;
+    await fill('#sidebar .ed-number input', '');
+    let now = await tags('node', thing);
+    check('emptying a text or number field removes its tag, and what is not a number changes nothing', now.name === undefined && badNumber === '' && goodNumber === '4' && now.num === undefined, JSON.stringify([badNumber, goodNumber, now]));
+    await (await u.$('#sidebar .ed-slider input')).focus();
+    await u.keyboard.press('Home');
+    await wait();
+    check('a slider at its minimum shows the first label', (await tags('node', thing)).slide === '1' && await ev(() => document.querySelector('#sidebar .ed-value').textContent) === 'low');
+    const lists = () => ev(() => document.querySelectorAll('.ed-list').length);
+    const drop = '#sidebar .ed-dropdown';
+    await u.click(drop);
+    await u.click(drop);
+    const closedByButton = await lists();
+    await u.click(drop);
+    await send('#map', 'mousedown');
+    const closedOutside = await lists();
+    await u.click(drop);
+    await u.keyboard.press('a');
+    await u.keyboard.press('ArrowUp');
+    await u.keyboard.press('Enter');
+    await wait();
+    const byArrow = (await tags('node', thing)).pick;
+    const pickDepth = await ev(() => window.p4.undo.undoActions.length);
+    await u.click(drop);
+    await clickText('.ed-option', 'Q');
+    check('a drop-down list closes with a click on its button or elsewhere, Up goes back in it, and choosing the same value changes nothing', closedByButton === 0 && closedOutside === 0 && byArrow === 'q'
+      && await ev(() => window.p4.undo.undoActions.length) === pickDepth && await lists() === 0, JSON.stringify({ closedByButton, closedOutside, byArrow }));
+    await clickText('#sidebar .ed-tab', 'Odd');
+    const tabs = await ev(() => [...document.querySelectorAll('#sidebar .ed-tab')].map(t => `${t.textContent}${t.querySelector('img') ? '+' : ''}`).join());
+    const details = () => ev(async () => {
+      document.querySelector('#sidebar .ed-panel summary').click();
+      await new Promise(r => setTimeout(r, 50));
+      window.p4.tagViewer.refresh();
+      return document.querySelector('#sidebar .ed-panel').open;
+    });
+    const panels = [await details(), await details()];
+    check('a category of its own comes after the known ones, without an icon, and its panels stay open or closed', tabs === 'Basic+,Details+,Odd' && panels.join() === 'true,false', `${tabs} ${panels.join()}`);
+    await clickText('#sidebar button', 'Thing');
+    const tiles = await ev(() => [...document.querySelectorAll('.fm-tile')].map(t => t.innerText).join());
+    const menuDepth = await ev(() => window.p4.undo.undoActions.length);
+    await clickText('.fm-tile', 'Thing');
+    check('choosing the feature that the object has closes the menu and changes nothing', tiles === 'Thing,' && await ev(() => [document.querySelectorAll('.fm-menu').length, window.p4.undo.undoActions.length].join()) === `0,${menuDepth}`, tiles);
+    const grouped = await node({ x: '1' });
+    await relation({ group: 'yes' }, [['node', grouped, '']]);
+    await select(['node', grouped]);
+    const nameless = await ev(() => [document.querySelector('.tv-feature-name').textContent, document.querySelectorAll('.tv-feature img').length].join());
+    check('a feature without a name, icon and help page shows as unknown', nameless === 'unknown,0', nameless);
+    const way = await ev(([m, n]) => window.p4.graph.createWay({}, [m, n].map(i => window.p4.graph.nodes.get(i)), window.p4.undo.addAction).id, [a, b]);
+    await select(['way', way]);
+    await clickText('#sidebar button', 'unknown');
+    check('the feature menu does not open when no feature is for lines', await ev(() => document.querySelectorAll('.fm-menu').length) === 0);
+    await u.close();
+  }
+  {
+    const { p: v } = await open('?bg=none&zoom=14&lat=31.7770&lon=35.2165', saveApi);
+    const ev = (f, ...args) => v.evaluate(f, ...args);
+    const text = () => ev(() => [...document.querySelectorAll('dialog[open]')].map(d => d.textContent).join(' | '));
+    const until = async (test, ms = 10000) => {
+      for (let t = 0; t < ms && !(await test()); t += 50) await new Promise(r => setTimeout(r, 50));
+      return test();
+    };
+    const asked = t => until(async () => (await text()).includes(t));
+    const saved = () => until(async () => await v.$eval('#status', el => el.textContent) === 'Changes successfully saved');
+    const click = label => ev(l => [...document.querySelectorAll('dialog[open] button')].findLast(b => b.textContent === l).click(), label);
+    const calls = path => osm.calls.filter(c => c.path.endsWith(path));
+    const create = (tags, lat = 31.777) => ev(([t, la]) => window.p4.graph.createNode(t, la, 35.2165, window.p4.undo.addAction).id, [tags, lat]);
+    const save = async () => { await ev(() => { document.getElementById('status').textContent = ''; }); await v.click('#save'); };
+    await ev(() => localStorage.setItem('potlatch4.token.live', 'tok'));
+    const before = osm.calls.length;
+    await v.keyboard.press('c');
+    await new Promise(r => setTimeout(r, 100));
+    check('C without an open changeset closes nothing', osm.calls.length === before);
+    const first = await create({ shop: 'a' });
+    await save();
+    await asked('Save Changes');
+    await ev(() => window.p4.saveManager.save());
+    check('the Save button opens the Save dialog, once', await ev(() => document.querySelectorAll('dialog[open]').length) === 1);
+    await v.type('dialog .sd-comment', 'x');
+    await v.keyboard.press('Backspace');
+    osm.uploads.push({ status: 409, body: 'The changeset 1 was closed at 2026-12-24 10:00:00 UTC' });
+    await click('Save >');
+    await asked('no longer valid');
+    await click('Yes');
+    await until(async () => (await text()).includes('Please enter a description'));
+    const noComment = await v.$eval('dialog .sd-comment', el => el.value);
+    check('a comment that was emptied is not a tag of the changeset, and is empty again when its changeset has closed', noComment === '' && !calls('changeset/create').at(-1).body.includes('comment'), calls('changeset/create').at(-1).body);
+    await click('Save >');
+    await saved();
+    /** Save with the "Close changeset" box ticked, and return how many changesets that closed. */
+    const saveAndClose = async () => {
+      await create({ shop: 'b' });
+      const closes = calls('/close').length;
+      await save();
+      await asked('Save Changes');
+      const ticked = await v.$eval('dialog label input[type=checkbox]', el => el.checked);
+      if (!ticked) await v.click('dialog label input[type=checkbox]');
+      await click('Save >');
+      await saved();
+      return calls('/close').length - closes;
+    };
+    await v.keyboard.press('c');
+    await until(async () => await ev(() => window.p4.uploader.changeset === null));
+    const closedOnce = await saveAndClose();
+    osm.closeFails = true;
+    const closeTried = await saveAndClose();
+    osm.closeFails = false;
+    check('"Close changeset" closes the changeset after the save, which succeeds also when the closing fails', closedOnce === 1 && await v.$eval('#status', el => el.textContent) === 'Changes successfully saved'
+      && await ev(() => window.p4.uploader.changeset) === null, `${closedOnce} ${closeTried}`);
+    await create({ shop: 'c' });
+    await save();
+    await asked('Save Changes');
+    await v.click('dialog label input[type=checkbox]');
+    await click('Save >');
+    await saved();
+    const savedId = 5000 - first;
+    await ev(id => window.p4.graph.nodes.get(id).remove(window.p4.undo.addAction), savedId);
+    osm.uploads.push({ status: 410, body: `The node with the id ${savedId} has already been deleted` });
+    await save();
+    await asked('already been deleted');
+    await click('Yes');
+    await saved();
+    check('Yes to an object that both deleted forgets it and saves', !(await ev(id => window.p4.graph.nodes.has(id), savedId)));
+    const relation = await ev(() => window.p4.graph.createRelation({ type: 'site' }, [{ type: 'node', ref: 77, role: '' }], window.p4.undo.addAction).id);
+    const center = () => ev(() => window.p4.view.map.getCenter().toArray().join());
+    const start = await center();
+    /** Save and answer the problem with the relation with `answer`; returns what is then selected. */
+    const problem = async answer => {
+      osm.uploads.push({ status: 412, body: `Precondition failed: Relation ${relation} requires the nodes with id in 77, which either do not exist, or are not visible.` });
+      await ev(() => window.p4.controller.select([]));
+      await save();
+      await asked('There is a problem with your changes');
+      await click(answer);
+      await asked('Failure when uploading data');
+      await click('Close');
+      return ev(() => window.p4.controller.state.selection.map(e => e.id).join());
+    };
+    const shownProblems = [await problem('×'), await problem('OK')];
+    check('OK to a problem with an object selects it, without moving the map to one that has no nodes here, and closing the question does not', shownProblems.join('|') === `|${relation}` && await center() === start, shownProblems.join('|'));
+    await create({ shop: 'd' }, 28);
+    await save();
+    await asked('a long way away');
+    await click('×');
+    await until(async () => await text() === '');
+    check('closing the question about a far-away edit ends the save', await until(() => ev(() => !window.p4.saveManager.busy)) && await text() === '');
+    await ev(() => localStorage.clear());
+    await v.close();
+  }
+  {
+    const { p: w, requests: wRequests } = await open('?bg=nonsense&zoom=16&lat=31.6121&lon=35.5649&select=way/999');
+    const ev = (f, ...args) => w.evaluate(f, ...args);
+    const selected = () => ev(() => window.p4.controller.state.selection.map(e => `${e.type}${e.id}`).join());
+    check('a background and an object in the address that are not known show none', await w.$eval('#background', el => el.value) === 'none' && await selected() === '');
+    const lakeLoads = () => wRequests.filter(r => r.startsWith('relation/9351124')).length;
+    const lakeWays = () => ev(() => window.p4.graph.relations.get(9351124).members.filter(m => window.p4.graph.ways.has(m.ref)).length);
+    const jump = async (lat, lon) => {
+      await ev(([la, lo]) => window.p4.view.map.jumpTo({ center: [lo, la] }), [lat, lon]);
+      await settle(w);
+    };
+    const whole = await lakeWays();
+    await ev(() => {
+      const elements = [{ type: 'node', id: 9e9, lat: 10, lon: 10, version: 1 }];
+      for (let i = 0; i < 3001; i++) elements.push({ type: 'way', id: 9e9 + i, version: 1, nodes: [9e9] });
+      window.p4.graph.loadJSON({ elements });
+    });
+    await jump(31.777, 35.2165);
+    const left = await lakeWays();
+    await jump(31.6121, 35.5649);
+    check('a lake that was forgotten far from it is downloaded whole again on coming back', whole > 10 && left < whole && await lakeWays() === whole && lakeLoads() === 2, `${whole} ${left} ${await lakeWays()} ${lakeLoads()}`);
+    /** Change the address after the # and wait for the page to follow it. */
+    const hash = async h => {
+      await ev(x => { location.hash = x; }, h);
+      await settle(w);
+    };
+    const inner = await ev(() => {
+      const { graph } = window.p4;
+      const [way] = graph.ways.values();
+      graph.loadJSON({ elements: [{ type: 'relation', id: 5, members: [{ type: 'relation', ref: 9351124, role: '' }, { type: 'node', ref: 6, role: '' }, { type: 'way', ref: way.id, role: '' }] }] });
+      return way.nodes.map(n => [n.lon, n.lat]);
+    });
+    await hash('#background=osm&id=r5');
+    const fitted = await ev(() => [window.p4.view.bounds(), document.getElementById('background').value]);
+    const b = fitted[0];
+    check('an address with an object but no view goes to the nodes that are known of it', await selected() === 'relation5' && fitted[1] === 'osm' && inner.every(([lon, lat]) => lon >= b.west && lon <= b.east && lat >= b.south && lat <= b.north), JSON.stringify(fitted));
+    await hash('#background=none&id=r5');
+    const kept = await selected();
+    const at = await ev(() => window.p4.view.map.getCenter().toArray().join());
+    await hash('#id=n4242');
+    check('an object in a changed address that cannot be downloaded selects nothing, and leaves the map', kept === 'relation5' && await selected() === '' && await ev(() => window.p4.view.map.getCenter().toArray().join()) === at, `${kept}; ${await selected()}`);
+    await hash('#map=16/31.6121/35.5649');
+    await w.click('#dim');
+    const dimmed = await ev(() => window.p4.view.map.getCanvas().style.opacity);
+    await w.click('#dim');
+    check('Dim dims the background, and shows it again', dimmed === '0.5' && await ev(() => window.p4.view.map.getCanvas().style.opacity) === '', dimmed);
+    const fullscreen = [];
+    for (let i = 0; i < 2; i++) {
+      await w.click('#fullscreen');
+      await new Promise(r => setTimeout(r, 500));
+      fullscreen.push(await ev(() => !!document.fullscreenElement));
+    }
+    check('Full screen shows the page on the full screen, and in its window again', fullscreen.join() === 'true,false', fullscreen.join());
+    await w.select('#background', 'EsriWorldImagery');
+    await ev(() => window.p4.controller.select([window.p4.graph.createNode({}, 31.6121, 35.5649, window.p4.undo.addAction)]));
+    await ev(() => document.activeElement?.blur?.());
+    await w.keyboard.press('b');
+    check('B sets source to the imagery index\'s id of the background', await ev(() => window.p4.controller.state.selection[0].tags.source) === 'EsriWorldImagery');
+    await ev(() => localStorage.setItem('potlatch4.apikeys', '{"mapbox_apikey":"pk.one"}'));
+    const mapBoxW = await (await w.$('#map')).boundingBox();
+    const middle = { x: mapBoxW.x + mapBoxW.width / 2, y: mapBoxW.y + mapBoxW.height / 2 };
+    const states = [await ev(() => window.p4.controller.state.selection.length)];
+    await w.mouse.click(middle.x + 200, middle.y, { button: 'right' });
+    states.push(await ev(() => window.p4.controller.state.selection.length));
+    const from = await ev(() => window.p4.view.map.getCenter().lat);
+    await w.mouse.move(middle.x + 200, middle.y);
+    await w.mouse.down();
+    await w.mouse.move(middle.x + 200, middle.y + 60, { steps: 4 });
+    await w.mouse.up();
+    await settle(w);
+    check('the right button selects and draws nothing, and dragging down pans the map up', states.join() === '1,1' && await ev(() => window.p4.view.map.getCenter().lat) > from && await ev(() => window.p4.controller.state.selection.length) === 1, states.join());
+    await w.close();
+    const { p: k } = await open('?bg=Mapbox&zoom=16&lat=31.6121&lon=35.5649');
+    await k.click('#options');
+    await k.click('#mapbox-key', { count: 3 });
+    await k.keyboard.type('pk.two');
+    await k.keyboard.press('Tab');
+    await settle(k);
+    const keyed = await k.evaluate(() => window.p4.view.map.getStyle().sources.imagery?.tiles[0] ?? '');
+    check('changing the key of the background shown reloads it with the new key', keyed.includes('pk.two'), keyed.replace(/^[^?]+/, ''));
+    await k.evaluate(() => localStorage.clear());
+    await k.close();
+    const { p: none } = await open('?bg=none&id=w999&zoom=18');
+    check('an object in the address that is not there leaves nothing selected', await none.evaluate(() => window.p4.controller.state.selection.length) === 0);
+    await none.close();
+    let answerMap = () => {};
+    const held = new Promise(resolve => { answerMap = resolve; });
+    const hp2 = await browser.newPage();
+    const heldRequests = await mockApi(hp2, async (request, url) => { if (url.pathname.endsWith('/map.json')) await held; });
+    await hp2.goto('http://localhost:1422/?bg=none&zoom=16&lat=31.6121&lon=35.5649');
+    await hp2.waitForFunction(() => document.getElementById('status').textContent === 'Downloading...');
+    await hp2.evaluate(() => window.p4.view.map.jumpTo({ zoom: 0 }));
+    const world = await hp2.evaluate(() => { const b = window.p4.view.bounds(); return b.east - b.west; });
+    answerMap();
+    await hp2.evaluate(() => window.p4.ready());
+    await settle(hp2);
+    check('zooming out to the whole world during a download still completes the lake that came with it', world >= 360 && heldRequests.some(r => r.startsWith('relation/9351124')), `${world} ${heldRequests.map(r => r.split('?')[0]).join()}`);
+    await hp2.close();
+    const big = await browser.newPage();
+    await big.setViewport({ width: 20480, height: 11520, deviceScaleFactor: 0.25 });
+    const bigRequests = await mockApi(big);
+    await big.goto('http://localhost:1422/?bg=none&zoom=15&lat=0&lon=0');
+    const tooLarge = await big.waitForFunction(() => document.getElementById('status').textContent === 'Area too large to load', { timeout: 20000 }).then(() => true, () => false);
+    check('a view larger than the API allows at once, as on a large screen with the browser zoomed out, says so and downloads nothing', tooLarge && !bigRequests.some(r => r.startsWith('map.json')), await big.$eval('#status', el => el.textContent));
+    await big.close();
+    process.env.VITE_MAPBOX_TOKEN = 'pk.built-in';
+    const keyServer = await createServer({ server: { port: 1424, strictPort: true }, logLevel: 'warn' });
+    await keyServer.listen();
+    const kp = await browser.newPage();
+    await mockApi(kp);
+    await kp.goto('http://localhost:1424/?bg=none&zoom=14');
+    await kp.waitForFunction(() => window.p4);
+    await kp.evaluate(() => window.p4.ready());
+    const builtInKey = await kp.evaluate(() => { const i = document.getElementById('mapbox-key'); return [i.value, i.placeholder, [...document.getElementById('background').options].some(o => o.value === 'Mapbox')]; });
+    check('a build with a Mapbox key offers Mapbox and says so, without showing the key', builtInKey.join() === ',Built-in key,true', builtInKey.join());
+    await kp.close();
+    await keyServer.close();
+    delete process.env.VITE_MAPBOX_TOKEN;
+  }
   /** The whole text of a page opened after `init` runs in it. */
   const startupMessage = async init => {
     const page = await browser.newPage();
@@ -2113,6 +2710,13 @@ try {
   check('a stylesheet that fails to load is named in the status bar, and the map keeps its stylesheet', styleStatus.startsWith('Stylesheet failed to load: stylesheets/wireframe.css: HTTP 404 | Map features failed to load')
     && await fp.evaluate(r => window.p4.renderer.ruleset === r, ruleset), styleStatus);
   await fp.close();
+  const bad = await browser.newPage();
+  await bad.setRequestInterception(true);
+  bad.on('request', request => (/\/map_features\/roads\.xml$/.test(request.url()) ? request.respond({ status: 200, contentType: 'text/xml', body: '<featureGroup>' }) : request.continue()));
+  await bad.goto('http://localhost:1422/?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
+  const badStatus = await bad.waitForFunction(() => document.getElementById('status').textContent.includes('Map features'), { timeout: 10000 }).then(() => bad.$eval('#status', el => el.textContent)).catch(() => '');
+  check('a map features file that is not XML is named in the status bar', badStatus.startsWith('Map features failed to load: map_features/roads.xml: '), badStatus);
+  await bad.close();
 } finally {
   if (process.env.COVERAGE) {
     for (const page of [...coverage.pages]) await stopCoverage(page);

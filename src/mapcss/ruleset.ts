@@ -298,10 +298,8 @@ export class RuleSet {
         take(o);
         sc.styles.push(...this.parseDeclaration(o[1]));
         previous = Prev.Declaration;
-      } else if ((o = UNKNOWN.exec(css))) {
-        take(o);
       } else {
-        return;
+        take(UNKNOWN.exec(css)!);
       }
     }
     if (previous === Prev.Declaration) this.choosers.push(sc);

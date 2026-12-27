@@ -30,9 +30,9 @@ type Membership = { relation: Relation; index: number; role: string; universal: 
  */
 export class TagViewer {
   /** Select objects on the map. */
-  onSelect: (entities: Entity[]) => void = () => {};
+  onSelect!: (entities: Entity[]) => void;
   /** Load a relation from the server. */
-  loadRelation: (id: number) => Promise<void> = async () => {};
+  loadRelation!: (id: number) => Promise<void>;
   private root: HTMLElement;
   private undo: UndoStack;
   private graph: Graph;
@@ -503,7 +503,6 @@ export class TagViewer {
     const categories = [...new Set(feature.inputs.map(i => i.category).filter(c => c !== ''))];
     const rank = (c: string) => (CATEGORY_ORDER.includes(c) ? CATEGORY_ORDER.indexOf(c) : CATEGORY_ORDER.length);
     categories.sort((a, b) => rank(a) - rank(b));
-    if (this.page !== '' && !categories.includes(this.page)) this.page = '';
     const setTag = (key: string, value: string | null) => entity.setTag(key, value, this.undo.addAction);
     const pageContent = (category: string): HTMLElement => {
       if (category === '') return element('div', 'ed-page', ...this.editors!.basic.map(i => editor(i, entity, setTag)));
