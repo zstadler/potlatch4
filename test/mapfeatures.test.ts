@@ -144,6 +144,13 @@ describe('Map features (Potlatch 3 MapFeatures and Feature)', () => {
     expect(mf.findMatchingFeature(stop)?.name).toBe('Stop');
   });
 
+  it('gives points for the point palette an icon of their own, or else the usual one, unless they are not for it', async () => {
+    const mf = await parse(`<mapFeatures>
+      <feature name="A"><point/><icon image="a.png" dnd="a24.png"/></feature><feature name="B"><point draganddrop="yes"/><icon image="b.png"/></feature>
+      <feature name="C"><point draganddrop="no"/></feature><feature name="D"><line/></feature></mapFeatures>`);
+    expect(mf.features.map(f => [f.name, f.dragImage, f.isDraggable])).toEqual([['A', 'a24.png', true], ['B', 'b.png', true], ['C', null, false], ['D', null, false]]);
+  });
+
   it('fills in the icon text with the first key with a value, escaped, and leaves out an empty "()"', async () => {
     const mf = await parse(`<mapFeatures><feature name="Station"><icon image="features/a.png">
       <font size="14pt"><b>\${name|operator}</b></font> (\${ref})<br/>\${missing}</icon></feature></mapFeatures>`);

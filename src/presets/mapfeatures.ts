@@ -71,6 +71,10 @@ export class Feature {
   readonly name: string | null;
   /** The icon image, a path relative to the app. */
   readonly image: string | null;
+  /** The icon image in the point palette and while the feature is dragged from it (Potlatch 3 Feature.dndimage). */
+  readonly dragImage: string | null;
+  /** Whether the point palette has the feature (Potlatch 3 Feature.canDND). */
+  readonly isDraggable: boolean;
   /** The ids of the feature's categories. */
   readonly categories: string[];
   readonly description: string | null;
@@ -88,6 +92,8 @@ export class Feature {
     this.name = el.getAttribute('name');
     const icon = children(el, 'icon')[0];
     this.image = icon?.getAttribute('image') || null;
+    this.dragImage = icon?.getAttribute('dnd') || this.image;
+    this.isDraggable = children(el, 'point').length > 0 && children(el, 'point')[0].getAttribute('draganddrop') !== 'no';
     this.categories = children(el, 'category').map(text);
     this.description = children(el, 'description')[0] ? text(children(el, 'description')[0]) : null;
     this.types = new Set(['point', 'line', 'area', 'relation'].filter(t => children(el, t).length > 0));

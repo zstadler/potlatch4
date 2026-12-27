@@ -115,6 +115,13 @@ export class EditController {
     this.setState(this.findStateForSelection(sel));
   }
 
+  /** Create a POI with tags and select it (Potlatch 3 potlatch2.mxml dragDropHandler). */
+  createPOI(tags: Tags, lat: number, lon: number): void {
+    const action = new CreatePOIAction(p => this.createNode({ ...tags }, lat, lon, p));
+    this.undo.addAction(action);
+    this.setState(new SelectedPOINode(action.node!));
+  }
+
   /** Pass a mouse event to the current state. */
   mouseEvent(e: MapMouseEvent, entity: Entity | null): void {
     this.mouse = { x: e.x, y: e.y };

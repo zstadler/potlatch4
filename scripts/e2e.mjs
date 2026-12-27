@@ -412,8 +412,8 @@ try {
   for (let i = 0; i < 3; i++) await key('z');
   e = await edit();
   check('undoing the drawing leaves no new way or node', e.ways.length === 0 && e.nodes === 0, JSON.stringify(e));
-  const info = await p.evaluate(() => document.getElementById('sidebar').childElementCount);
-  check('the tag panel is empty when nothing is selected', info === 0, String(info));
+  const info = await p.evaluate(() => [...document.getElementById('sidebar').children].map(e => e.className).join());
+  check('the sidebar has the point palette when nothing is selected', info === 'pp-panel', info);
 
   const poiAt = await freeNear({ x: 700, y: 500 });
   await click(poiAt);
@@ -2255,7 +2255,7 @@ try {
     await press('t');
     const simpleEmpty = await panel();
     await press('+');
-    check('with nothing selected, T and + show nothing', simpleEmpty === '' && await panel() === '');
+    check('with nothing selected, T and + leave the point palette', simpleEmpty.startsWith('Add new points') && await panel() === simpleEmpty);
 
     const a = await node({ a: '1', b: '2' });
     await select(['node', a]);
@@ -2513,8 +2513,9 @@ try {
       await saved();
       return calls('/close').length - closes;
     };
+    const closesBefore = calls('/close').length;
     await v.keyboard.press('c');
-    await until(async () => await ev(() => window.p4.uploader.changeset === null));
+    await until(() => calls('/close').length > closesBefore);
     const closedOnce = await saveAndClose();
     osm.closeFails = true;
     const closeTried = await saveAndClose();
@@ -2678,6 +2679,118 @@ try {
     await kp.close();
     await keyServer.close();
     delete process.env.VITE_MAPBOX_TOKEN;
+  }
+  {
+    // The point palette.
+    const { p: d } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
+    const ev = (f, ...args) => d.evaluate(f, ...args);
+    const tick = () => new Promise(r => setTimeout(r, 100));
+    /** The categories: name, points, points that show, and the button's text if it shows. */
+    const categories = () => ev(() => [...document.querySelectorAll('.pp-category')].map(c => {
+      const tiles = c.nextElementSibling;
+      const bottom = tiles.getBoundingClientRect().bottom;
+      const button = c.querySelector('button');
+      return { name: c.querySelector('b').textContent, all: tiles.childElementCount, shown: [...tiles.children].filter(t => t.getBoundingClientRect().bottom <= bottom + 1).length, button: button.hidden ? '' : button.textContent };
+    }));
+    const listed = await categories();
+    const broken = await ev(() => [...document.querySelectorAll('.pp-tile img')].filter(i => !i.complete || !i.naturalWidth).length);
+    check('with nothing selected, the sidebar lists the points by category, two rows of each, as in Potlatch 3', listed.length === 15 && listed[0].name === 'Shopping:' && listed.reduce((s, c) => s + c.all, 0) === 139 && broken === 0
+      && listed.every(c => c.shown === Math.min(c.all, 6) && c.button === (c.all > 6 ? 'Show all ▸' : '')), `${broken} ${JSON.stringify(listed)}`);
+    const names = await ev(() => [...document.querySelectorAll('.pp-tile')].map(t => t.title));
+    const airport = await ev(() => [...document.querySelectorAll('.pp-tile')].find(t => t.title === 'Airport').querySelector('img').getAttribute('src'));
+    check('it leaves out points that belong on a way, and shows the icons meant for it', names.includes('Pub') && !names.includes('Mini Roundabout') && airport === 'features/pois/transport_airport.n.24.png', airport);
+    const toggle = () => ev(() => document.querySelector('.pp-toggle').click());
+    await toggle();
+    const [expanded] = await categories();
+    await toggle();
+    const [collapsed] = await categories();
+    check('"Show all" shows all the points of a category, and "Collapse" two rows again', expanded.shown === expanded.all && expanded.button === 'Collapse ▾' && collapsed.shown === 6 && collapsed.button === 'Show all ▸', JSON.stringify([expanded, collapsed]));
+    await ev(() => { document.getElementById('sidebar').style.width = '900px'; });
+    await tick();
+    const wide = await categories();
+    await ev(() => { document.getElementById('sidebar').style.width = ''; });
+    await tick();
+    check('in a wider sidebar more points fit, and a category that then shows them all has no button', wide.every(c => c.button === (c.all > 16 ? 'Show all ▸' : '')) && wide.some(c => c.all > 6 && c.button === ''), JSON.stringify(wide));
+
+    const box = await (await d.$('#map')).boundingBox();
+    /** Press the button on a point's tile and move to a position in the window. */
+    const drag = async (name, x, y, button = 'left') => {
+      const t = await (await d.evaluateHandle(n => { const t = [...document.querySelectorAll('.pp-tile')].find(e => e.title === n); t.scrollIntoView({ block: 'nearest' }); return t; }, name)).asElement().boundingBox();
+      await d.mouse.move(t.x + 10, t.y + 10);
+      await d.mouse.down({ button });
+      await d.mouse.move(x, y, { steps: 3 });
+    };
+    /** Where the dragged icon is, if there is one, and how many objects there are to undo and in the map. */
+    const now = () => ev(() => {
+      const r = document.querySelector('.pp-dragged img')?.getBoundingClientRect();
+      return { icon: r ? [r.x + r.width / 2, r.y + r.height / 2].join() : '', undo: window.p4.undo.undoActions.length, state: window.p4.controller.state.constructor.name };
+    });
+    const target = { x: box.x + 370, y: box.y + 480 };
+    await drag('Pub', target.x, target.y);
+    const dragging = await now();
+    await d.mouse.up();
+    await tick();
+    const dropped = await ev(() => {
+      const { controller, view } = window.p4;
+      const [n] = controller.state.selection;
+      const q = view.map.project([n.lon, n.lat]);
+      return { tags: n.tags, x: Math.round(q.x), y: Math.round(q.y), id: n.id };
+    });
+    let after = await now();
+    check('a point dragged onto the map follows the mouse, and becomes a selected POI with its tags where it is dropped, as in Potlatch 3', dragging.icon === `${target.x},${target.y}` && dragging.undo === 0 && JSON.stringify(dropped.tags) === '{"amenity":"pub"}'
+      && dropped.x === 370 && dropped.y === 480 && after.icon === '' && after.state === 'SelectedPOINode', JSON.stringify({ dragging, dropped, after }));
+    const undoRedo = [];
+    for (const k of ['z', 'Z', 'z', 'Z', 'z']) {
+      if (k === 'Z') await d.keyboard.down('Shift');
+      await d.keyboard.press(k);
+      if (k === 'Z') await d.keyboard.up('Shift');
+      await tick();
+      undoRedo.push(await ev(id => `${window.p4.graph.nodes.get(id).deleted} ${!!document.querySelector('.pp-panel')}`, dropped.id));
+    }
+    check('Z takes the point away in one step, back to the point palette, and Shift+Z brings it back', undoRedo.map(s => s.split(' ')[0]).join() === 'true,false,true,false,true' && undoRedo[0] === 'true true' && (await now()).undo === 0, undoRedo.join());
+
+    const nothing = async () => { const s = await now(); return s.icon === '' && s.undo === 0 && s.state === 'NoSelection'; };
+    const refused = [];
+    await drag('Pub', box.x + 370, box.y - 10);
+    await d.mouse.up();
+    refused.push(await nothing());
+    await ev(() => { document.getElementById('options-panel').hidden = false; });
+    const options = await (await d.$('#options-panel')).boundingBox();
+    await drag('Pub', options.x + 5, options.y + 5);
+    await d.mouse.up();
+    refused.push(await nothing());
+    await ev(() => { document.getElementById('options-panel').hidden = true; });
+    await drag('Pub', target.x, target.y, 'right');
+    refused.push(await nothing());
+    await d.mouse.up({ button: 'right' });
+    await drag('Pub', target.x, target.y);
+    await ev(() => window.dispatchEvent(new PointerEvent('pointercancel')));
+    refused.push(await nothing());
+    await d.mouse.up();
+    refused.push(await nothing());
+    await drag('Pub', target.x, target.y);
+    await ev(() => window.dispatchEvent(new PointerEvent('pointermove', { buttons: 0 })));
+    await d.mouse.up();
+    refused.push(await nothing());
+    await ev(() => window.p4.view.map.jumpTo({ zoom: 13 }));
+    await drag('Pub', target.x, target.y);
+    await d.mouse.up();
+    refused.push(await nothing());
+    check('a drop outside the map or on the options, with the right button, after a cancelled drag, or where Potlatch 3 allows no editing, below zoom 15, adds nothing', refused.every(Boolean), refused.join());
+
+    const scrolled = await ev(async () => {
+      const { controller, graph } = window.p4;
+      const panel = document.querySelector('.pp-panel');
+      panel.scrollTop = 200;
+      await new Promise(r => setTimeout(r, 100));
+      controller.select([[...graph.ways.values()][0]]);
+      const selected = document.querySelectorAll('.pp-panel').length;
+      controller.select([]);
+      await new Promise(r => setTimeout(r, 100));
+      return [selected, panel.isConnected, panel.scrollTop];
+    });
+    check('the palette gives way to a selected object, and comes back scrolled as it was', scrolled.join() === '0,true,200', scrolled.join());
+    await d.close();
   }
   /** The whole text of a page opened after `init` runs in it. */
   const startupMessage = async init => {
