@@ -2797,6 +2797,151 @@ try {
     await r.close();
   }
   {
+    // The turn restriction editor.
+    const { p: q } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=19&lat=31.7770563&lon=35.2158213');
+    const [junction, west, middle, east] = [30054891, 810509449, 1454231017, 1454231018];
+    const ev = (f, ...args) => q.evaluate(f, ...args);
+    const tick = () => new Promise(res => setTimeout(res, 100));
+    /** The turn restrictions listed: sign, from, to and links. */
+    const turns = () => ev(() => [...document.querySelectorAll('#sidebar .ed-turn')].map(t => {
+      const sign = t.querySelector('.ed-item');
+      const [from, to] = [...t.querySelectorAll('select')].map(s => s.value || s.selectedOptions[0].text);
+      return [sign.querySelector('img')?.alt ?? sign.textContent, from, to, [...t.querySelectorAll('.ed-turn-links a')].map(a => a.textContent).join(' ')].join('|');
+    }));
+    const click = async (n, text) => {
+      await ev(([i, t]) => [...[...document.querySelectorAll('#sidebar .ed-turn')].at(i).querySelectorAll('a')].find(a => a.textContent === t).click(), [n, text]);
+      await tick();
+    };
+    /** Choose the sign with this name, or a way in the from (0) or to (1) list, in the nth turn restriction. */
+    const choose = async (n, what, value) => {
+      if (what === 'sign') {
+        await ev(i => [...document.querySelectorAll('#sidebar .ed-turn')].at(i).querySelector('.ed-dropdown').click(), n);
+        await ev(name => [...document.querySelectorAll('.ed-list .ed-option')].find(o => o.title === name).click(), value);
+      } else {
+        const list = await q.evaluateHandle(([i, w]) => [...document.querySelectorAll('#sidebar .ed-turn')].at(i).querySelectorAll('select')[w], [n, what]);
+        await list.asElement().select(String(value));
+      }
+      await tick();
+    };
+    const press = async (k, shift = false) => {
+      await ev(() => document.activeElement.blur());
+      if (shift) await q.keyboard.down('Shift');
+      await q.keyboard.press(k);
+      if (shift) await q.keyboard.up('Shift');
+      await tick();
+    };
+    const members = id => ev(i => window.p4.graph.relations.get(i).members.map(m => `${m.role}:${m.ref}`).join(), id);
+    const undos = () => ev(() => window.p4.undo.undoActions.length);
+    const highlit = () => ev(() => { const s = window.p4.renderer.selection; return `${(s.restrictFrom ?? []).map(w => w.id)}/${(s.restrictTo ?? []).map(w => w.id)}`; });
+    const select = async (type, id) => {
+      await ev(([t, i]) => window.p4.controller.select([window.p4.graph.entity(t, i)]), [type, id]);
+      await tick();
+    };
+    const tab = async name => {
+      await ev(n => [...document.querySelectorAll('#sidebar .ed-tab')].find(b => b.textContent === n).click(), name);
+      await tick();
+    };
+    await select('node', junction);
+    await press('t');
+    const basic = await turns();
+    await tab('Restrictions');
+    const listed = await turns();
+    const offered = await ev(() => [...document.querySelector('.ed-turn select').options].map(o => o.text).join('; '));
+    const links = 'Show Advanced... Delete';
+    check('a junction lists its turn restrictions on the Restrictions and Basic pages, with the ways that end there, as in Potlatch 3', listed.join() === [`No U turns|${middle}|${west}|${links}`, `No U turns|${east}|${east}|${links}`].join()
+      && basic.join() === listed.join() && offered === [west, middle, east].map(w => `הקרן הקיימת לישראל (way ${w})`).join('; '), `${listed.join()} ${offered}`);
+
+    const [first, second] = [19892366, 19892367];
+    await choose(1, 1, west);
+    const changed = await members(second);
+    await choose(1, 'sign', 'Left turn only');
+    const sign = await ev(i => window.p4.graph.relations.get(i).tags.restriction, second);
+    const steps = await undos();
+    await press('z');
+    await press('z');
+    check('choosing the to way of a U-turn restriction keeps its from way, unlike Potlatch 3; it and choosing a sign are one undo step each', changed === `from:${east},via:${junction},to:${west}` && sign === 'only_left_turn' && steps === 2
+      && await members(second) === `from:${east},via:${junction},to:${east}` && (await turns()).join() === listed.join(), `${changed} ${sign} ${steps} ${await members(second)}`);
+
+    await click(0, 'Show');
+    const one = await highlit();
+    await click(1, 'Show');
+    const two = await highlit();
+    const labels = await ev(() => [...document.querySelectorAll('.ed-turn.shown label span')].slice(0, 2).map(s => getComputedStyle(s).color).join(' '));
+    await click(0, 'Hide');
+    const hidden = await highlit();
+    await choose(1, 1, west);
+    const moved = await highlit();
+    await press('z');
+    const back = await highlit();
+    await tab('Basic');
+    const other = await highlit();
+    await tab('Details');
+    const away = await highlit();
+    await tab('Restrictions');
+    const again = await highlit();
+    await select('way', west);
+    const gone = await highlit();
+    check('Show shows the from way in red and the to way in blue, and follows changes, until Hide, another page or another object, unlike Potlatch 3', one === `${middle}/${west}` && two === `${middle},${east}/${west},${east}` && labels === 'rgb(255, 0, 0) rgb(0, 0, 255)'
+      && hidden === `${east}/${east}` && moved === `${east}/${west}` && back === hidden && other === hidden && away === '/' && again === hidden && gone === '/', [one, two, labels, hidden, moved, back, other, away, again, gone].join(' '));
+
+    await select('node', junction);
+    await tab('Restrictions');
+    await click(0, 'Advanced...');
+    const opened = await ev(() => document.querySelector('dialog .tv-id').textContent);
+    await q.click('dialog .tv-close');
+    await click(0, 'Delete');
+    const deleted = `${await ev(i => window.p4.graph.relations.get(i).deleted, first)} ${(await turns()).length} ${await undos()}`;
+    await press('z');
+    check('Advanced... opens a turn restriction, and Delete deletes it in one undo step', opened.startsWith(`Relation: ${first}`) && deleted === 'true 1 1' && (await turns()).join() === listed.join(), `${opened} ${deleted}`);
+
+    const add = async () => {
+      await ev(() => [...document.querySelectorAll('.ed-routes > a')].find(a => a.textContent === 'Add new turn restriction').click());
+      await tick();
+    };
+    await add();
+    await add();
+    const empty = (await turns()).at(-1);
+    const rows = (await turns()).length;
+    await click(-1, 'Cancel');
+    const cancelled = (await turns()).length;
+    await add();
+    await click(-1, 'Show');
+    await choose(-1, 0, middle);
+    const half = await highlit();
+    await choose(-1, 1, east);
+    const unfinished = `${(await turns()).at(-1)} ${await undos()}`;
+    await choose(-1, 'sign', 'Straight on only');
+    const made = await ev(() => { const r = window.p4.graph.relations.get(Math.min(...window.p4.graph.relations.keys())); return JSON.stringify([r.id, r.tags, r.members.map(m => `${m.type} ${m.ref} ${m.role}`)]); });
+    const madeId = JSON.parse(made)[0];
+    check('a new turn restriction is made in one undo step once its sign and ways are chosen, unlike Potlatch 3, and Cancel drops it', empty === 'Unset|||Show Cancel' && rows === 3 && cancelled === 2 && half === `${middle}/` && unfinished === `Unset|${middle}|${east}|Hide Cancel 0`
+      && made === JSON.stringify([madeId, { type: 'restriction', restriction: 'only_straight_on' }, [`way ${middle} from`, `node ${junction} via`, `way ${east} to`]]) && await undos() === 1
+      && await highlit() === `${middle}/${east}` && (await turns()).some(t => t === `Straight on only|${middle}|${east}|Hide Advanced... Delete`), `${empty} ${rows} ${cancelled} ${half} ${unfinished} ${made} ${await highlit()}`);
+    const cycle = [];
+    for (const k of ['z', 'Z', 'z', 'Z', 'z']) {
+      await press(k, k === 'Z');
+      cycle.push(`${await ev(i => window.p4.graph.relations.get(i).deleted, madeId)} ${(await turns()).length} ${await highlit()}`);
+    }
+    check('Z takes it away and Shift+Z brings it back, on the map too', cycle.join() === ['true 2 /', `false 3 ${middle}/${east}`, 'true 2 /', `false 3 ${middle}/${east}`, 'true 2 /'].join(), cycle.join());
+
+    const odd = await ev(([n, w]) => window.p4.graph.createRelation({ type: 'restriction', restriction: 'no_entry' }, [{ type: 'way', ref: w, role: 'from' }, { type: 'way', ref: 999, role: 'from' }, { type: 'node', ref: n, role: 'via' }],
+      window.p4.undo.addAction).id, [junction, middle]);
+    await tick();
+    const strange = (await turns()).find(t => t.startsWith('no_entry'));
+    await choose(2, 1, west);
+    await choose(2, 0, east);
+    check('a sign and ways that are not in the lists show as they are, and stay until others are chosen', strange === `no_entry|הקרן הקיימת לישראל (way ${middle}), way 999||${links}` && await members(odd) === `from:${east},via:${junction},to:${west}`, `${strange} ${await members(odd)}`);
+    await add();
+    await choose(-1, 'sign', 'No left turn');
+    await choose(-1, 1, west);
+    await choose(-1, 0, middle);
+    const last = (await turns()).at(-1);
+    await choose(-1, 'sign', 'No right turn');
+    check('a turn restriction made last is listed last, not shown on the map, and stays in its place when its sign changes', last === `No left turn|${middle}|${west}|${links}` && await highlit() === '/' && (await turns()).at(-1) === last.replace('left', 'right'), `${last} ${await highlit()} ${(await turns()).at(-1)}`);
+    await click(0, 'Show');
+    await q.screenshot({ path: 'screenshots/e2e-turns.png' });
+    await q.close();
+  }
+  {
     // The point palette.
     const { p: d } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
     const ev = (f, ...args) => d.evaluate(f, ...args);

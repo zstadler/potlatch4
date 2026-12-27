@@ -22,10 +22,19 @@ const VIEWS = {
   'jerusalem-z18-multiple': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
   'jerusalem-z18-drawing': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
   'tag-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
-  'route-list': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
+  'route-list': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'turn-restrictions': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=19&lat=31.7770563&lon=35.2158213',
+  'turn-restrictions-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
 /** Views whose screenshot is of the tag panel rather than the map. */
-const PANELS = new Set(['tag-panel', 'route-list']);
+const PANELS = new Set(['tag-panel', 'route-list', 'turn-restrictions-panel']);
+/** Show the first turn restriction at a junction node, run in the page. */
+const showTurn = () => {
+  const { controller, graph } = window.p4;
+  controller.select([graph.nodes.get(30054891)]);
+  [...document.querySelectorAll('.ed-tab')].find(b => b.textContent === 'Restrictions').click();
+  document.querySelector('.ed-turn-links a').click();
+};
 /** Edits made before a view's screenshot, run in the page. */
 const SETUP = {
   'tag-panel': () => {
@@ -33,6 +42,8 @@ const SETUP = {
     tagViewer.selectAdvancedPanel();
     controller.select([graph.ways.get(1333350164)]);
   },
+  'turn-restrictions': showTurn,
+  'turn-restrictions-panel': showTurn,
   'route-list': () => {
     const { controller, graph } = window.p4;
     controller.select([graph.ways.get(810509487)]);

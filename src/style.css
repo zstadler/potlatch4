@@ -118,6 +118,18 @@ body { display: flex; flex-direction: column; }
 .ed-route { display: flex; align-items: center; gap: 3px; border: 2px inset #ccc; padding: 1px 3px; }
 .ed-route-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; border: 0; padding: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .ed-route .tv-delete { background: #fff; }
+.ed-turn { border: 2px inset #ccc; padding: 2px 3px; }
+.ed-turn-fields { display: flex; align-items: center; gap: 4px; }
+.ed-turn-fields .ed-dropdown { flex: none; width: 60px; min-height: 40px; overflow: hidden; }
+.ed-turn-fields .ed-item { overflow-wrap: anywhere; }
+.ed-turn-ways { flex: 1; min-width: 0; }
+.ed-turn-ways label { display: flex; align-items: center; gap: 4px; margin: 1px 0; }
+.ed-turn-ways span { width: 32px; }
+.ed-turn-ways select { flex: 1; min-width: 0; font: inherit; }
+.ed-turn.shown label:first-child span { color: #f00; }
+.ed-turn.shown label:last-child span { color: #00f; }
+.ed-turn-links a { margin-right: 8px; }
+.ed-routes a.disabled { color: #999; cursor: default; text-decoration: none; }
 .ed-panel { border: 1px solid gray; margin-bottom: 4px; padding: 2px 4px; }
 .ed-panel summary { cursor: pointer; }
 #options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }

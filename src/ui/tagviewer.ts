@@ -6,6 +6,7 @@ import { editor } from './editors';
 import { openFeatureMenu } from './featuremenu';
 import { PointPalette } from './pointpalette';
 import { routeEditor } from './routeeditor';
+import { turnEditor, type TurnState } from './turneditor';
 
 /** The text of a new tag row before it is edited (Potlatch 3 TagGrid.addNewTag). */
 const NEW_KEY = '(new tag)';
@@ -37,6 +38,8 @@ export class TagViewer {
   loadRelation!: (id: number) => Promise<void>;
   /** Create a point with a feature's tags where it was dropped in the window. */
   onDrop!: (feature: Feature, x: number, y: number) => void;
+  /** Show the from and to ways of turn restrictions on the map. */
+  onShowTurns!: (from: Way[], to: Way[]) => void;
   private root: HTMLElement;
   private undo: UndoStack;
   private graph: Graph;
@@ -66,6 +69,10 @@ export class TagViewer {
   private page = '';
   /** The subcategory panels that are open, as category/subcategory. */
   private openPanels = new Set<string>();
+  /** The turn restriction being made and those shown on the map, until another object is selected. */
+  private turns: TurnState = { draft: null, shown: new Set() };
+  /** The from and to ways that the last redraw showed on the map. */
+  private turnWays: { from: Way[]; to: Way[] } = { from: [], to: [] };
   /** Whether the editors' pages are tabs rather than sliding panels (Potlatch 3 setEditorStackUI). */
   private tabbed = true;
 
@@ -83,6 +90,7 @@ export class TagViewer {
   setEntity(entities: Entity[]): void {
     this.entities = entities;
     this.editors = null;
+    this.turns = { draft: null, shown: new Set() };
     this.newRow = null;
     this.selectedKey = null;
     this.selectedMembership = null;
@@ -141,8 +149,17 @@ export class TagViewer {
     this.render();
   }
 
-  /** Draw the panel. */
+  /** Draw the panel, and show on the map the turn restrictions that it shows. */
   private render(): void {
+    const before = this.turnWays;
+    this.turnWays = { from: [], to: [] };
+    this.draw();
+    const { from, to } = this.turnWays;
+    if ([...from, ...to, ...before.from, ...before.to].length > 0) this.onShowTurns(from, to);
+  }
+
+  /** Draw the panel. */
+  private draw(): void {
     const active = document.activeElement;
     if (!this.focusAfter && active instanceof HTMLElement && this.root.contains(active) && active.dataset.field) {
       this.focusAfter = { key: active.dataset.key!, field: active.dataset.field };
@@ -520,8 +537,20 @@ export class TagViewer {
     const rank = (c: string) => (CATEGORY_ORDER.includes(c) ? CATEGORY_ORDER.indexOf(c) : CATEGORY_ORDER.length);
     categories.sort((a, b) => rank(a) - rank(b));
     const setTag = (key: string, value: string | null) => entity.setTag(key, value, this.undo.addAction);
-    const inputEditor = (input: Input) => (input.type === 'route'
-      ? routeEditor(input, entity, this.undo.addAction, r => this.openRelationEditor(r), () => this.addToRelation(entity, input.relationTags)) : editor(input, entity, setTag));
+    const inputEditor = (input: Input) => {
+      if (input.type === 'route') return routeEditor(input, entity, this.undo.addAction, r => this.openRelationEditor(r), () => this.addToRelation(entity, input.relationTags));
+      if (input.type !== 'turn') return editor(input, entity, setTag);
+      return turnEditor(input, entity as OsmNode, this.turns, {
+        graph: this.graph,
+        performAction: this.undo.addAction,
+        open: r => this.openRelationEditor(r),
+        redraw: () => this.render(),
+        show: (from, to) => {
+          this.turnWays.from.push(...from);
+          this.turnWays.to.push(...to);
+        }
+      });
+    };
     const pageContent = (category: string): HTMLElement => {
       if (category === '') return element('div', 'ed-page', ...this.editors!.basic.map(inputEditor));
       const page = element('div', 'ed-page');

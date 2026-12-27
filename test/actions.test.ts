@@ -5,7 +5,7 @@ import {
   RemoveNodeByIndexAction, ReplaceNodeWithNewAction, SplitWayAction, UndoableAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../src/osm/actions';
 import { DIFFERENT, EntityCollection } from '../src/osm/collection';
-import { Graph, type Node, type Way } from '../src/osm/model';
+import { Graph, Way, type Node, type Relation } from '../src/osm/model';
 
 /** Read a recorded OSM API response from test/fixtures. */
 function fixture(name: string): { elements: never[] } {
@@ -735,6 +735,44 @@ describe('Step 3 relation actions', () => {
   it('deletes a relation when the objects removed from it are all its members', () => {
     const { g } = roundTrip((g, undo) => new EntityCollection([g.ways.get(10)!, g.nodes.get(5)!, g.ways.get(11)!]).removeFromRelation(g.relations.get(20)!, undo.addAction));
     expect(g.relations.get(20)!.deleted).toBe(true);
+  });
+});
+
+describe('Turn restriction members (Potlatch 3 TurnRestrictionIcon.setMember)', () => {
+  it('replaces the members with a role by one, in place and in one undo step, and leaves the same way in another role, unlike Potlatch 3', () => {
+    const g = new Graph();
+    const undo = new UndoStack();
+    const way = (tags = {}) => g.createWay(tags, [g.createNode({}, 0, 0, a => a.doAction()), g.createNode({}, 0, 1, a => a.doAction())], a => a.doAction());
+    const [a, b] = [way(), way()];
+    const via = a.nodes[1];
+    const relation = (...members: [Way | Node, string][]) =>
+      g.createRelation({ type: 'restriction' }, members.map(([e, role]) => ({ type: e.type, ref: e.id, role })), action => action.doAction());
+    const list = (r: Relation) => r.members.map(m => `${m.role} ${m.ref}`);
+    const uTurn = relation([a, 'from'], [via, 'via'], [a, 'to']);
+    const before = list(uTurn);
+    uTurn.setRoleMember({ type: 'way', ref: b.id, role: 'to' }, undo.addAction);
+    expect(list(uTurn)).toEqual([`from ${a.id}`, `via ${via.id}`, `to ${b.id}`]);
+    expect([a.parents.has(uTurn), b.parents.has(uTurn)]).toEqual([true, true]);
+    undo.undo();
+    expect([list(uTurn), b.parents.has(uTurn), undo.canUndo()]).toEqual([before, false, false]);
+    undo.redo();
+    undo.undo();
+    undo.redo();
+    expect(list(uTurn)).toEqual([`from ${a.id}`, `via ${via.id}`, `to ${b.id}`]);
+
+    const several = relation([a, 'from'], [b, 'from'], [via, 'via']);
+    several.setRoleMember({ type: 'way', ref: b.id, role: 'from' }, undo.addAction);
+    several.setRoleMember({ type: 'way', ref: a.id, role: 'to' }, undo.addAction);
+    expect(list(several)).toEqual([`from ${b.id}`, `via ${via.id}`, `to ${a.id}`]);
+    undo.undo();
+    undo.undo();
+    expect(list(several)).toEqual([`from ${a.id}`, `from ${b.id}`, `via ${via.id}`]);
+  });
+
+  it('describes a way by its ref, name and id', () => {
+    const tags: Record<string, string>[] = [{}, { ref: '60' }, { name: 'Begin' }, { ref: '60', name: 'Begin' }];
+    expect(tags.map(t => new Way(5, t).getDescription()))
+      .toEqual(['way 5', '60 (way 5)', 'Begin (way 5)', '60 Begin (way 5)']);
   });
 });
 

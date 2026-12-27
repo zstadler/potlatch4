@@ -31,6 +31,9 @@ export interface Selection {
   way?: Way | null;
   /** A way that drawing hovers over, whose nodes are shown (Potlatch 3 hoverway). */
   hoverWay?: Way | null;
+  /** The from and to ways of the turn restrictions being shown (Potlatch 3 restrictfrom and restrictto). */
+  restrictFrom?: Way[];
+  restrictTo?: Way[];
 }
 
 type Op = (ctx: CanvasRenderingContext2D) => void;
@@ -250,6 +253,8 @@ export class Renderer {
     if (isArea) classes.push('area');
     if (this.isSelected(way) || this.isMemberOf(way, this.selection.selected)) classes.push('selected');
     if (this.selection.hover === way || this.isMemberOf(way, this.selection.hover)) classes.push('hover');
+    if (this.selection.restrictFrom?.includes(way)) classes.push('restrictfrom');
+    if (this.selection.restrictTo?.includes(way)) classes.push('restrictto');
     const { sl, tags } = this.styles(way, baseTags, classes, view.zoom);
     let layer = sl.layerOverride();
     if (isNaN(layer)) layer = tags.layer ? Math.min(Math.max(Number(tags.layer) || 0, MIN_LAYER), MAX_LAYER) : 0;
