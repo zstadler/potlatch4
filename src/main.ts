@@ -367,6 +367,11 @@ const controller = new EditController(graph, undo, renderer, {
 const tagViewer = new TagViewer(sidebar, undo, graph);
 tagViewer.onSelect = sel => controller.select(sel);
 tagViewer.loadRelation = id => loadEntity('relation', id);
+tagViewer.onShowTurns = (from, to) => {
+  renderer.selection.restrictFrom = from;
+  renderer.selection.restrictTo = to;
+  view.redraw();
+};
 tagViewer.onDrop = (feature, x, y) => {
   const at = view.latLonAt(x, y);
   if (at && controller.map.isEditable()) controller.createPOI(Object.fromEntries(feature.tags.map(t => [t.k, t.v])), at.lat, at.lon);

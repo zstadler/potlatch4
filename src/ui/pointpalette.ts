@@ -32,7 +32,11 @@ export class PointPalette {
       return element('div', '', element('div', 'pp-category', element('b', '', `${category.name}:`), toggle), tiles);
     });
     this.element = element('div', 'pp-panel', element('p', 'pp-help', 'Add new points by dragging them onto the map'), ...categories);
-    this.element.onscroll = () => { this.scroll = this.element.scrollTop; };
+  }
+
+  /** Keep the scroll position, before the palette is taken out of the page. */
+  keepScroll(): void {
+    if (this.element.isConnected) this.scroll = this.element.scrollTop;
   }
 
   /** Show the palette in `root`, scrolled as it was. */

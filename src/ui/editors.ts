@@ -5,7 +5,7 @@ import { element, link, MAX_CHARS } from './tagviewer';
 /** Set or, with null, remove a tag of the shown object. */
 export type SetTag = (key: string, value: string | null) => void;
 /** An item of a drop-down list: its content, tooltip and value, null for "Unset". */
-type Item = { content: (Node | string)[]; title: string; value: string | null };
+export type Item = { content: (Node | string)[]; title: string; value: string | null };
 
 /** The speeds offered for a speed limit (Potlatch 3 SpeedEditor). */
 const SPEEDS = ['5 mph', '10 mph', '15 mph', '20 mph', '25 mph', '30 mph', '35 mph', '40 mph', '45 mph', '50 mph', '55 mph', '60 mph', '65 mph', '70 mph', '75 mph',
@@ -69,7 +69,7 @@ function choice(input: Input, value: string | undefined, set: (v: string | null)
     items.push({ content: [element('i', '', 'Unknown'), ` (${value})`], title: 'Unknown value', value: value! });
     selected = items.length - 1;
   }
-  return dropdown(input, items, selected, 'ed-list', set);
+  return dropdown(input.key, items, selected, 'ed-list', set);
 }
 
 /** Whether a choice is selected by a tag value (Potlatch 3 Choice.isTagMatch). */
@@ -160,7 +160,7 @@ function speed(input: Input, value: string | undefined, set: (v: string | null) 
     const sign = element('span', `ed-sign${v === null ? ' ed-unset' : ''}`, element('b', '', v === null ? '--' : s ? String(s.scalar) : v), element('small', '', s?.unit ?? ''));
     return { content: [sign], title: s ? `${s.scalar} ${s.unit}` : '', value: v };
   });
-  return dropdown(input, items, selected, 'ed-list ed-signs', set);
+  return dropdown(input.key, items, selected, 'ed-list ed-signs', set);
 }
 
 /** A speed as a number and unit, km/h when none is given (Potlatch 3 SpeedChoice.parseSpeedString). */
@@ -198,11 +198,11 @@ function fieldFor(input: Input): HTMLInputElement {
  * A button showing the selected item, which opens a list of the items. The arrow keys move through the list, Enter
  * chooses and Esc or a click elsewhere closes it.
  */
-function dropdown(input: Input, items: Item[], selected: number, listClass: string, set: (v: string | null) => void): HTMLElement {
+export function dropdown(key: string, items: Item[], selected: number, listClass: string, set: (v: string | null) => void): HTMLElement {
   const button = element('button', 'ed-dropdown', element('span', 'ed-item', ...items[selected].content), element('span', 'ed-arrow', '▾'));
   button.type = 'button';
   button.title = items[selected].title;
-  button.dataset.key = input.key;
+  button.dataset.key = key;
   button.dataset.field = 'editor';
   let list: HTMLElement | null = null;
   let current = selected;

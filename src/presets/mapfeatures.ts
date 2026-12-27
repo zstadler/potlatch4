@@ -18,7 +18,7 @@ export type Choice = { value: string; text: string; description: string; icon: s
 /** A tag of the relations that an input is about, with the values that match (Potlatch 3 relationTagPatterns). */
 export type RelationTag = { k: string; values: string[] };
 /** The input types that have editors (Potlatch 3 EditorFactory.createFactory). */
-const INPUT_TYPES = ['freetext', 'checkbox', 'choice', 'slider', 'number', 'speed', 'route'];
+const INPUT_TYPES = ['freetext', 'checkbox', 'choice', 'slider', 'number', 'speed', 'route', 'turn'];
 /** Sort orders of the input priorities, below those of inputs without a subcategory (Potlatch 3 EditorFactory.getPriority). */
 const PRIORITIES: Record<string, number> = { highest: 10, high: 8, normal: 5, low: 2, lowest: 0 };
 
@@ -35,6 +35,8 @@ export class Input {
   readonly choices: Choice[];
   /** The tags of the relations that the input is about. */
   readonly relationTags: RelationTag[];
+  /** The role in those relations, or null for any. */
+  readonly role: string | null;
   /** The icon of a relation in the input's list: its image, colours and content, HTML with variables. */
   readonly icon: { image: string | null; background: string | null; foreground: string | null; html: string } | null;
   private readonly attrs: Record<string, string>;
@@ -54,6 +56,7 @@ export class Input {
     this.choices = children(el, 'choice').map(c => ({ value: c.getAttribute('value') ?? '', text: c.getAttribute('text') ?? '', description: c.getAttribute('description') ?? '',
       icon: c.getAttribute('icon'), match: c.getAttribute('match') ? new RegExp(`^(${c.getAttribute('match')})$`) : null }));
     this.relationTags = children(el, 'match').map(m => ({ k: m.getAttribute('k') ?? '', values: (m.getAttribute('v') ?? '').split('|') }));
+    this.role = children(el, 'role')[0]?.getAttribute('role') ?? null;
     const icon = children(el, 'icon')[0];
     this.icon = icon ? { image: icon.getAttribute('image'), background: icon.getAttribute('background'), foreground: icon.getAttribute('foreground'), html: contentXML(icon) } : null;
   }
@@ -65,13 +68,18 @@ export class Input {
 
   /** Whether the input is shown on the Basic tab for an object (Potlatch 3 Presence.isEditorPresent). */
   isOnBasicTab(entity: Entity): boolean {
-    return this.presence === 'always' || (this.presence === 'onTagMatch' && (this.type === 'route' ? this.memberships(entity).length > 0 : entity.tags[this.key] !== undefined));
+    return this.presence === 'always' || (this.presence === 'onTagMatch' && (this.type === 'route' || this.type === 'turn' ? this.memberships(entity).length > 0 : entity.tags[this.key] !== undefined));
   }
 
-  /** An object's memberships in the relations that the input is about, by description (Potlatch 3 RelationMemberEditor.matchedRelations). */
+  /**
+   * An object's memberships in the relations that the input is about: routes by description, turn restrictions, whose
+   * description changes with their sign, by age (Potlatch 3 RelationMemberEditor.matchedRelations).
+   */
   memberships(entity: Entity): Entity['memberships'] {
-    return entity.memberships.filter(m => hasRelationTags(m.relation, this.relationTags))
-      .sort((a, b) => a.relation.getDescription().localeCompare(b.relation.getDescription(), undefined, { numeric: true }) || a.relation.id - b.relation.id);
+    const label = (r: Relation) => (this.type === 'route' ? r.getDescription() : '');
+    return entity.memberships.filter(m => hasRelationTags(m.relation, this.relationTags) && (this.role === null || m.role === this.role))
+      .sort((a, b) => label(a.relation).localeCompare(label(b.relation), undefined, { numeric: true })
+        || Number(a.relation.id < 0) - Number(b.relation.id < 0) || Math.abs(a.relation.id) - Math.abs(b.relation.id));
   }
 }
 

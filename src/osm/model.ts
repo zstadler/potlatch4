@@ -221,6 +221,12 @@ export class Way extends Entity {
     performAction(new DeleteWayAction(this, d => this.setDeletedState(d), this.nodes, true));
   }
 
+  /** The way's ref and name, if any, and its id (Potlatch 3 Entity.getDescription). */
+  getDescription(): string {
+    const title = [this.tags.ref, this.tags.name].filter(Boolean).join(' ');
+    return title ? `${title} (way ${this.id})` : `way ${this.id}`;
+  }
+
   /** Whether `node` occurs in the way once only. */
   hasOnceOnly(node: Node): boolean {
     return this.nodes.indexOf(node) === this.nodes.lastIndexOf(node);
@@ -396,6 +402,16 @@ export class Relation extends Entity {
   /** Add a member at the end. */
   appendMember(member: Member, performAction: Perform): void {
     performAction(new AddMemberToRelationAction(this, -1, member, this.members));
+  }
+
+  /** Make a member the only one with its role, in the place of the first one that has it, or else at the end. */
+  setRoleMember(member: Member, performAction: Perform): void {
+    const [first, ...others] = this.members.flatMap((m, i) => (m.role === member.role ? [i] : []));
+    const undo = new CompositeUndoableAction(`Set ${member.role} of ${this.id}`);
+    for (const i of others.reverse()) this.removeMemberByIndex(i, undo.push);
+    if (first === undefined) this.appendMember(member, undo.push);
+    else this.setMember(first, member, undo.push);
+    performAction(undo);
   }
 
   /** Remove an entity from the relation, or delete the relation if it is the only member (Potlatch 3 Relation.removeMember). */
