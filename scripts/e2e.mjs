@@ -2943,6 +2943,7 @@ try {
   fp.on('request', request => (/\/(map_features\/roads\.xml|stylesheets\/wireframe\.css)$/.test(request.url()) ? request.respond({ status: 404, body: 'Not found' }) : request.continue()));
   await fp.goto('http://localhost:1422/?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
   const failedStatus = await fp.waitForFunction(() => document.getElementById('status').textContent.includes('Map features'), { timeout: 10000 }).then(() => fp.$eval('#status', el => el.textContent)).catch(() => '');
+  await fp.evaluate(() => window.p4.ready());
   await fp.evaluate(() => window.p4.controller.onAlert('Next message'));
   const laterStatus = await fp.$eval('#status', el => el.textContent);
   check('a map features file that fails to load is named in the status bar, and stays there', failedStatus.startsWith('Map features failed to load: map_features/roads.xml: HTTP 404')
