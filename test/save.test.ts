@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UndoStack } from '../src/osm/actions';
 import { ApiError, SERVERS } from '../src/osm/api';
 import { Graph } from '../src/osm/model';
@@ -26,6 +26,10 @@ function uploader(g: Graph): Uploader {
   up.changeset = { id: 7, tags: {}, box: null };
   return up;
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('Saving (Potlatch 3 XMLConnection)', () => {
   it('has nothing to save until something changes', () => {
@@ -83,6 +87,31 @@ describe('Saving (Potlatch 3 XMLConnection)', () => {
     expect(up.isAfar()).toBe(true);
   });
 
+  it('takes a new way without nodes as near', () => {
+    const g = small();
+    const up = uploader(g);
+    g.ways.get(10)!.setTag('name', 'A', new UndoStack().addAction);
+    up.osmChange();
+    g.createWay({}, [], new UndoStack().addAction);
+    expect(up.isAfar()).toBe(false);
+  });
+
+  it('ignores an object it does not know in the diffResult', () => {
+    const g = small();
+    uploader(g).applyDiff('<diffResult><node old_id="99" new_id="99" new_version="2"/><node old_id="1" new_id="1" new_version="2"/></diffResult>');
+    expect([g.nodes.has(99), g.nodes.get(1)!.version]).toEqual([false, 2]);
+  });
+
+  it('fails when the server answers a new changeset with no number, and closes nothing without an open changeset', async () => {
+    const fetched = vi.fn(async () => new Response('Try later'));
+    vi.stubGlobal('fetch', fetched);
+    const up = new Uploader(SERVERS[0], small());
+    await up.closeChangeset('tok');
+    expect(fetched).not.toHaveBeenCalled();
+    await expect(up.createChangeset('tok', {})).rejects.toThrow('Try later');
+    expect(up.changeset).toBeNull();
+  });
+
   it('adds Potlatch 4 and its version to the changeset tags', () => {
     expect(changesetTags()).toEqual({ created_by: 'Potlatch 4', version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
   });
@@ -103,6 +132,20 @@ describe('Saving (Potlatch 3 XMLConnection)', () => {
     expect(g.nodes.get(6)!.parents.has(w)).toBe(true);
     expect(g.nodes.get(3)!.parents.has(w)).toBe(false);
   });
+
+  it('replaces a node and a relation with the server versions', () => {
+    const g = small();
+    const undo = new UndoStack();
+    const n = g.nodes.get(5)!;
+    const r = g.relations.get(20)!;
+    n.setLatLon(0.002, 0.002, undo.addAction);
+    r.removeMemberByIndex(0, undo.addAction);
+    g.revertJSON(n, { elements: [{ type: 'node', id: 5, lat: 0.003, lon: 0.001, version: 3 }] } as never);
+    g.revertJSON(r, { elements: [{ type: 'relation', id: 20, version: 2, tags: { type: 'route', name: 'R' }, members: [{ type: 'way', ref: 11, role: '' }] }] } as never);
+    expect([n.lat, n.lon, n.version, n.modified, n.tags]).toEqual([0.003, 0.001, 3, false, {}]);
+    expect([r.members, r.version, r.tags.name]).toEqual([[{ type: 'way', ref: 11, role: '' }], 2, 'R']);
+    expect([g.ways.get(11)!.parents.has(r), g.ways.get(10)!.parents.has(r), n.parents.has(r)]).toEqual([true, false, false]);
+  });
 });
 
 describe('Upload errors (Potlatch 3 XMLConnection.diffUploadAPIError)', () => {
@@ -122,10 +165,14 @@ describe('Upload errors (Potlatch 3 XMLConnection.diffUploadAPIError)', () => {
     expect(kind(412, 'Precondition failed: Way 11 is still used by relations 20.')).toBe('inuse way 11');
     expect(kind(412, 'Precondition failed: Way 10 requires the nodes with id in 99, which either do not exist, or are not visible.')).toBe('entity way 10');
     expect(kind(412, 'Precondition failed: Relation 20 requires the ways with id in 98, which either do not exist, or are not visible.')).toBe('entity relation 20');
+    expect(kind(412, 'Cannot update way 10: data is invalid.')).toBe('entity way 10');
+    expect(kind(412, 'Relation with id 20 cannot be saved due to node with id 99')).toBe('entity relation 20');
     expect(kind(412, 'Something new')).toBe('bug');
+    expect(kind(400, 'Element way/10 has duplicate tags with key name')).toBe('entity way 10');
     expect(kind(400, 'Way 11 has duplicate tags with key name at line 1, column 120')).toBe('entity way 11');
     expect(kind(400, 'You tried to add 2001 nodes to way 10, however only 2000 are allowed')).toBe('entity way 10');
     expect(kind(400, 'You tried to add 32001 members to relation 20, however only 32000 are allowed')).toBe('entity relation 20');
+    expect(kind(400, 'Something new')).toBe('bug');
     expect(kind(404, 'Not found')).toBe('bug');
     expect(kind(500, 'Internal error')).toBe('server');
   });
@@ -136,6 +183,11 @@ describe('Upload errors (Potlatch 3 XMLConnection.diffUploadAPIError)', () => {
     const way = g.createWay({}, [g.nodes.get(1)!, g.nodes.get(4)!], undo.addAction);
     expect(kind(412, `Precondition failed: Way ${way.id} requires the nodes with id in 99, which either do not exist, or are not visible.`, g)).toBe(`entity way ${way.id}`);
     expect(kind(400, `Way ${way.id} has duplicate tags with key name at line 1, column 120`, g)).toBe(`entity way ${way.id}`);
+  });
+
+  it('treats a conflict or a deletion whose message it does not know as a server error', () => {
+    expect(kind(409, 'Something new')).toBe('server');
+    expect(kind(410, 'Gone')).toBe('server');
   });
 
   it('treats an error about an object that is not loaded as unexpected', () => {

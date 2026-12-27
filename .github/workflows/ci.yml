@@ -23,9 +23,20 @@ jobs:
           VITE_OSM_CLIENT_ID: ${{ secrets.OSM_CLIENT_ID }}
           VITE_OSM_DEV_CLIENT_ID: ${{ secrets.OSM_DEV_CLIENT_ID }}
       - name: Unit tests
-        run: npm test
+        run: npm test -- --coverage
       - name: Browser checks
         run: npm run e2e
+        env:
+          COVERAGE: 1
+      - name: Coverage report
+        run: |
+          node scripts/coverage.mjs
+          cat coverage/report/coverage-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/report/
       - name: Screenshot comparisons
         run: npm run visual
       - name: Keep screenshots of failed comparisons
@@ -39,6 +50,25 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: dist/
+
+  codecov:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage
+          path: coverage
+      - uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          files: coverage/lcov.info
+          disable_search: true
+          fail_ci_if_error: true
 
   deploy:
     if: github.event_name == 'push'

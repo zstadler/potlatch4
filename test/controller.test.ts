@@ -1,0 +1,388 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DragSelection, DrawWay, EditController, SelectedWay, type EditorMap } from '../src/edit/controller';
+import { UndoStack } from '../src/osm/actions';
+import { Entity, Graph, type Node, type Way } from '../src/osm/model';
+import type { Renderer } from '../src/render/renderer';
+
+/** Degrees per map pixel; pixel 0/0 is at lat/lon 0/0. */
+const PIXEL = 1e-5;
+
+/** A controller on a map of 1000x800 pixels, with `under` as the ways that are under any point. */
+function setup() {
+  const graph = new Graph();
+  const undo = new UndoStack();
+  const under: Way[] = [];
+  const renderer = {
+    selection: {}, dragged: new Set<Entity>(), dragOffset: { x: 0, y: 0 },
+    waysAt: (_x: number, _y: number, ignore: Way | null) => under.filter(w => w !== ignore)
+  } as unknown as Renderer;
+  const map: EditorMap = {
+    toLatLon: (x, y) => ({ lat: -y * PIXEL, lon: x * PIXEL }), toPoint: (lat, lon) => ({ x: lon / PIXEL, y: -lat / PIXEL }),
+    bounds: () => ({ west: 0, south: -800 * PIXEL, east: 1000 * PIXEL, north: 0 }), panTo: vi.fn(), redraw: vi.fn(), redrawDrag: vi.fn()
+  };
+  const c = new EditController(graph, undo, renderer, map);
+  const done = (action: { doAction(): number }) => { action.doAction(); };
+  /** Create a node at map pixels, outside the undo stack. */
+  const node = (x: number, y: number, tags = {}): Node => graph.createNode(tags, -y * PIXEL, x * PIXEL, done);
+  /** Create a way through map pixels or existing nodes, outside the undo stack. */
+  const way = (points: ([number, number] | Node)[], tags = {}): Way => graph.createWay(tags, points.map(p => (Array.isArray(p) ? node(...p) : p)), done);
+  /** Send a mouse event at map pixels over `entity`. */
+  const mouse = (type: 'down' | 'up' | 'move', x: number, y: number, entity: Entity | null = null, keys = {}) =>
+    c.mouseEvent({ type, x, y, lat: -y * PIXEL, lon: x * PIXEL, shiftKey: false, ctrlKey: false, altKey: false, ...keys }, entity);
+  /** Press a key given by its code; letters and digits also have their key code. */
+  const key = (code: string, shiftKey = false) => c.keyEvent({ code, keyCode: /^(Key|Digit)/.test(code) ? code.charCodeAt(code.length - 1) : 0, shiftKey, ctrlKey: false, altKey: false } as KeyboardEvent);
+  const state = () => c.state.constructor.name;
+  const alerts: string[] = [];
+  return { graph, undo, under, map, c, node, way, mouse, key, state, alerts, listen: () => { c.onAlert = m => alerts.push(m); } };
+}
+
+/** The ids of a way's nodes. */
+const ids = (w: Way) => w.nodes.map(n => n.id);
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('Editing keys (Potlatch 3 ControllerState)', () => {
+  it('has a selection and messages that nobody listens to, and no source tag, until they are set', () => {
+    const { c, way, key } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    const other = way([w.nodes[1], [200, 0]]);
+    c.select([w]);
+    key('KeyB');
+    c.select([w, other]);
+    key('KeyJ');
+    expect([w.tags, ids(w).length]).toEqual([{}, 3]);
+  });
+
+  it('removes no tags with 0 while nothing is selected', () => {
+    const { undo, key } = setup();
+    expect([key('Digit0'), undo.canUndo()]).toEqual([true, false]);
+  });
+
+  it('repeats nothing with R and Shift+R before anything tagged or in a relation was selected', () => {
+    const { c, undo, way, node, key } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    for (const sel of [w, w.nodes[0], node(50, 50)]) {
+      c.select([sel]);
+      key('KeyR');
+      key('KeyR', true);
+    }
+    expect(undo.canUndo()).toBe(false);
+  });
+
+  it('repeats tags and relations with R and Shift+R on a way node, a POI and a way being drawn', () => {
+    const { graph, c, way, node, key } = setup();
+    const w = way([[0, 0], [100, 0]], { highway: 'path' });
+    const poi = node(50, 50, { amenity: 'bench' });
+    const r = graph.createRelation({ type: 'site' }, [w, poi].map(e => ({ type: e.type, ref: e.id, role: 'x' })), a => a.doAction());
+    c.select([w]);
+    c.select([poi]);
+    const other = way([[0, 100], [100, 100]]);
+    c.select([other.nodes[0]]);
+    key('KeyR');
+    key('KeyR', true);
+    c.setState(new DrawWay(other, true, false));
+    key('KeyR');
+    key('KeyR', true);
+    expect([other.nodes[0].tags, other.tags]).toEqual([{ amenity: 'bench' }, { highway: 'path' }]);
+    expect(r.members.map(m => m.ref)).toEqual([w.id, poi.id, other.nodes[0].id, other.id]);
+  });
+
+  it('adds nothing with Shift+R to deleted relations and to those that have the object, and then says nothing', () => {
+    const { graph, undo, c, way, key, alerts, listen } = setup();
+    listen();
+    const w = way([[0, 0], [100, 0]]);
+    const other = way([[0, 100], [100, 100]]);
+    const member = (e: Entity) => ({ type: e.type, ref: e.id, role: '' });
+    graph.createRelation({}, [member(w), member(other)], a => a.doAction());
+    const gone = graph.createRelation({}, [member(w)], a => a.doAction());
+    c.select([w]);
+    c.select([]);
+    gone.remove(a => a.doAction());
+    c.select([other]);
+    key('KeyR', true);
+    expect([undo.canUndo(), alerts, gone.members.length]).toEqual([false, [], 1]);
+  });
+
+  it('continues no way when Shift+Z brings back a node, or a way being drawn', () => {
+    const { undo, c, node, mouse, key, state } = setup();
+    c.createNode({}, 0, 0, undo.addAction);
+    key('KeyZ');
+    key('KeyZ', true);
+    expect(state()).toBe('NoSelection');
+    const n = node(10, 10);
+    c.setState(new SelectedWay(c.graph.createWay({}, [n, node(20, 20)], a => a.doAction())));
+    mouse('down', 10, 10, n, { shiftKey: true });
+    const drawing = c.state;
+    expect(state()).toBe('DrawWay');
+    key('KeyZ');
+    key('KeyZ', true);
+    expect(c.state).toBe(drawing);
+  });
+});
+
+describe('A selected way or way node (Potlatch 3 SelectedWay and SelectedWayNode)', () => {
+  it('leaves a way selected with Delete without Shift', () => {
+    const { c, way, key } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    c.select([w]);
+    expect([key('Delete'), w.deleted]).toEqual([false, false]);
+  });
+
+  it('cycles with "/" through the ways at the clicked point only when there are others', () => {
+    const { c, under, way, key } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    const other = way([[0, 10], [100, 10]]);
+    c.setState(new SelectedWay(w));
+    key('Slash');
+    expect(c.state.selection).toEqual([w]);
+    c.setState(new SelectedWay(w, { x: 50, y: 0 }, [w]));
+    key('Slash');
+    expect(c.state.selection).toEqual([w]);
+    under.push(w, other);
+    c.setState(new SelectedWay(w, { x: 50, y: 0 }));
+    key('Slash');
+    expect(c.state.selection).toEqual([other]);
+    key('Slash');
+    expect(c.state.selection).toEqual([w]);
+    c.select([w.nodes[0]]);
+    const before = c.state;
+    key('Slash');
+    expect(c.state).toBe(before);
+  });
+
+  it('goes with N to the first node of a way when it is off screen, or else to the last', () => {
+    const { c, map, way, key } = setup();
+    const w = way([[-50, 10], [100, 10]]);
+    c.select([w]);
+    key('KeyN');
+    expect(map.panTo).toHaveBeenLastCalledWith(w.nodes[0].lat, w.nodes[0].lon);
+    const right = way([[100, 10], [1050, 10]]);
+    c.select([right.nodes[0]]);
+    key('KeyN');
+    expect(map.panTo).toHaveBeenLastCalledWith(right.nodes[1].lat, right.nodes[1].lon);
+    expect(c.state.selection).toEqual([right]);
+  });
+
+  it('steps ten nodes back with Shift+",", stopping at the first', () => {
+    const { c, way, key } = setup();
+    const w = way(Array.from({ length: 15 }, (_, i) => [i * 10, 0] as [number, number]));
+    c.select([w.nodes[12]]);
+    key('Comma', true);
+    expect(c.state.selection).toEqual([w.nodes[2]]);
+    key('Comma', true);
+    expect(c.state.selection).toEqual([w.nodes[0]]);
+  });
+
+  it('moves the node nearest to a Shift+click on empty map at the end of a segment', () => {
+    const { c, way, mouse } = setup();
+    const w = way([[0, 0], [100, 0], [200, 0]]);
+    c.select([w.nodes[0]]);
+    mouse('up', 95, 20, null, { shiftKey: true });
+    expect([w.nodes.length, w.nodes[1].lon / PIXEL, w.nodes[1].lat / PIXEL].map(Math.round)).toEqual([3, 95, -20]);
+  });
+
+  it('merges nodes with J, keeping the older one and its position, and tells of conflicting tags', () => {
+    const { graph, c, under, way, node, key, alerts, listen } = setup();
+    listen();
+    const poi = node(108, 5, { name: 'A' });
+    const w = way([[0, 0], [100, 0]]);
+    w.nodes[1].tags.name = 'B';
+    c.select([w.nodes[1]]);
+    key('KeyJ');
+    expect([ids(w)[1], poi.tags.name, alerts]).toEqual([poi.id, 'A; B', ['Nodes merged: check conflicting tags']]);
+    const v = way([[0, 200], [100, 200]]);
+    const x = way([[104, 203], [200, 200]]);
+    under.push(x);
+    c.select([v.nodes[1]]);
+    key('KeyJ');
+    expect([x.nodes[0], alerts[1]]).toEqual([v.nodes[1], 'Nodes merged']);
+    expect([...graph.nodes.values()].filter(n => n.deleted)).toHaveLength(2);
+  });
+
+  it('does not merge with a POI near in one direction only', () => {
+    const { undo, c, node, key } = setup();
+    node(105, 50);
+    c.select([node(100, 0)]);
+    key('KeyJ');
+    expect(undo.canUndo()).toBe(false);
+  });
+});
+
+describe('Merging selected ways (Potlatch 3 SelectedMultiple)', () => {
+  /** Merge two ways with tags, the second in a relation or not; returns the message. */
+  const message = (a: Record<string, string>, b: Record<string, string>, relation: boolean) => {
+    const { graph, c, way, key, alerts, listen } = setup();
+    listen();
+    const w = way([[0, 0], [100, 0]], a);
+    const v = way([[200, 0], w.nodes[1]], b);
+    if (relation) graph.createRelation({}, [{ type: 'way', ref: v.id, role: '' }], x => x.doAction());
+    c.select([w, v]);
+    key('KeyJ');
+    return alerts[0];
+  };
+
+  it('tells which of tags and relations to check', () => {
+    expect(message({ name: 'A' }, { name: 'B' }, true)).toBe('2 ways merged: check tags and relations');
+    expect(message({ name: 'A' }, { name: 'B' }, false)).toBe('2 ways merged: check conflicting tags');
+    expect(message({ name: 'A' }, {}, true)).toBe('2 ways merged: check relations');
+    expect(message({ name: 'A' }, {}, false)).toBe('2 ways merged');
+  });
+
+  it('merges nothing, and says nothing, when the ways share no end', () => {
+    const { undo, c, way, key, alerts, listen } = setup();
+    listen();
+    c.select([way([[0, 0], [100, 0]]), way([[0, 50], [100, 50]])]);
+    key('KeyJ');
+    expect([undo.canUndo(), alerts, c.state.selection.length]).toEqual([false, [], 2]);
+  });
+});
+
+describe('Dragging (Potlatch 3 DragWayNode and DragSelection)', () => {
+  it('inserts a dragged new node also into the other ways there', () => {
+    const { c, under, way, mouse } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    const other = way([[50, -50], [50, 50]]);
+    under.push(other);
+    c.select([w]);
+    mouse('down', 50, 0, w, { shiftKey: true });
+    mouse('up', 50, 0, w, { shiftKey: true });
+    expect([ids(w)[1], ids(w).length]).toEqual([ids(other)[1], 3]);
+  });
+
+  it('starts moving the selection once the mouse moved far enough in either direction and long enough', () => {
+    vi.useFakeTimers();
+    const { c, way, mouse, state } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    c.select([w]);
+    mouse('down', 50, 0, w);
+    vi.advanceTimersByTime(500);
+    mouse('move', 51, 1, w);
+    mouse('move', 51, 1, w);
+    expect(c.renderer.dragOffset).toEqual({ x: 0, y: 0 });
+    mouse('down', 51, 1, w);
+    mouse('move', 51, 20, w);
+    expect(c.renderer.dragOffset).toEqual({ x: 1, y: 20 });
+    mouse('up', 51, 20, w);
+    expect([Math.round(w.nodes[0].lon / PIXEL), Math.round(w.nodes[0].lat / PIXEL), state()]).toEqual([1, -20, 'SelectedWay']);
+  });
+
+  it('ignores a quick move, however far', () => {
+    const { c, way, mouse } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    c.select([w]);
+    mouse('down', 50, 0, w);
+    mouse('move', 90, 90, w);
+    mouse('up', 90, 90, w);
+    expect(w.nodes[0].lon).toBe(0);
+  });
+
+  it('moves the nodes and ways of a selection that also has a relation', () => {
+    vi.useFakeTimers();
+    const { graph, undo, c, way, mouse } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    const r = graph.createRelation({}, [], a => a.doAction());
+    c.select([r, w]);
+    mouse('down', 50, 0, w);
+    expect(c.state).toBeInstanceOf(DragSelection);
+    vi.advanceTimersByTime(500);
+    mouse('move', 60, 0, w);
+    mouse('up', 60, 0, w);
+    expect([Math.round(w.nodes[0].lon / PIXEL), r.modified]).toEqual([10, true]);
+    undo.undo();
+    expect(w.nodes[0].lon).toBe(0);
+  });
+});
+
+describe('Drawing a way (Potlatch 3 DrawWay)', () => {
+  /** Draw at the end of `w`. */
+  const draw = (c: EditController, w: Way, editEnd = true, leaveNode = false) => c.setState(new DrawWay(w, editEnd, leaveNode));
+
+  it('stops when the way has gone', () => {
+    const { c, way, mouse, state } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    draw(c, w);
+    w.remove(a => a.doAction());
+    c.state.drawDrag({} as CanvasRenderingContext2D);
+    mouse('move', 5, 5);
+    expect(state()).toBe('NoSelection');
+  });
+
+  it('ends the way when a click closes it', () => {
+    const { c, way, mouse } = setup();
+    const w = way([[0, 0], [100, 0], [100, 100]]);
+    draw(c, w);
+    mouse('up', 0, 0, w.nodes[0]);
+    expect([w.isArea(), c.state.constructor]).toEqual([true, SelectedWay]);
+  });
+
+  it('selects the end node it drew at when the drawing started from a selected node', () => {
+    const { c, way, key } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    for (const [editEnd, index] of [[true, 1], [false, 0]] as const) {
+      draw(c, w, editEnd, true);
+      key('Escape');
+      expect(c.state.selection).toEqual([w.nodes[index]]);
+    }
+  });
+
+  it('gives up a way of one node with Backspace, also when it was not the last action, and keeps the node', () => {
+    const { undo, c, node, way, key, state } = setup();
+    const n = node(0, 0);
+    draw(c, way([n]));
+    const w = c.state.selectedWay!;
+    n.setTag('name', 'A', undo.addAction);
+    key('Backspace');
+    expect([state(), w.deleted, n.deleted]).toEqual(['NoSelection', true, false]);
+  });
+
+  it('takes a node of another way out of the way with Backspace, and keeps it', () => {
+    const { c, way, key } = setup();
+    const other = way([[100, 0], [200, 0]]);
+    const w = way([[0, 0], other.nodes[0]]);
+    draw(c, w);
+    key('Backspace');
+    expect([w.nodes.length, other.nodes[0].deleted]).toEqual([1, false]);
+  });
+
+  /** Draw through the nodes `at` of a way followed, with the drawn way's `extra` nodes before them, press F, and return the followed indices. */
+  const follow = (at: number[], closed = false, editEnd = true) => {
+    const { c, way, key } = setup();
+    const f = way([[0, 0], [100, 0], [100, 100], [0, 100]]);
+    if (closed) f.appendNode(f.nodes[0], a => a.doAction());
+    const nodes = at.map(i => f.nodes[i]);
+    const w = way(editEnd ? nodes : [...nodes].reverse());
+    draw(c, w, editEnd);
+    key('KeyF');
+    const indices = w.nodes.map(n => f.nodes.indexOf(n));
+    return editEnd ? indices : indices.reverse();
+  };
+
+  it('follows a way with F from either end of the way being drawn, up to the end of the way followed', () => {
+    expect(follow([0, 1])).toEqual([0, 1, 2]);
+    expect(follow([2, 1], false, false)).toEqual([2, 1, 0]);
+    expect(follow([2, 3])).toEqual([2, 3]);
+    expect(follow([1, 0])).toEqual([1, 0]);
+  });
+
+  it('follows nothing with one node, or when the last two nodes are not both in another way', () => {
+    expect(follow([0])).toEqual([0]);
+    const { c, way, key } = setup();
+    const [a, b] = [way([[100, 0], [100, 50]]), way([[0, 0], [0, 50]])];
+    const w = way([b.nodes[0], a.nodes[0]]);
+    draw(c, w);
+    key('KeyF');
+    w.appendNode(way([[300, 300], [310, 310]]).nodes[0], x => x.doAction());
+    w.insertNode(2, way([[1, 1]]).nodes[0], x => x.doAction());
+    key('KeyF');
+    const lone = way([[5, 5], [6, 6]]);
+    draw(c, lone);
+    key('KeyF');
+    expect([w.nodes.length, lone.nodes.length]).toEqual([4, 2]);
+  });
+
+  it('stops following a closed way where the way being drawn has gone round', () => {
+    expect(follow([0, 1, 2, 3, 0], true)).toEqual([0, 1, 2, 3, 0]);
+  });
+});

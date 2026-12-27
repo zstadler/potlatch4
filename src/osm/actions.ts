@@ -531,7 +531,7 @@ export class RemoveNodeByIndexAction extends UndoableEntityAction {
     const preceding = this.index > 1 ? this.nodeList[this.index - 1] : null;
     const node = this.nodeList[this.index];
     this.removed = [];
-    while (this.nodeList[this.index] === node || (this.nodeList[this.index] === preceding && preceding !== null)) {
+    while (this.nodeList[this.index] === node || this.nodeList[this.index] === preceding) {
       const removedNode = this.nodeList.splice(this.index, 1)[0];
       this.removed.push(removedNode);
       if (!this.nodeList.includes(removedNode)) removedNode.parents.delete(way);
@@ -584,7 +584,7 @@ export class DeleteNodeAction extends UndoableEntityAction {
     this.setDeleted(false);
     if (node.id < 0) this.markDirty();
     else this.markClean();
-    if (this.effects) this.effects.undoAction();
+    this.effects!.undoAction();
     return UndoableAction.SUCCESS;
   }
 }
@@ -633,7 +633,7 @@ export class DeleteWayAction extends UndoableEntityAction {
     this.setDeleted(false);
     if (way.id < 0) this.markDirty();
     else this.markClean();
-    if (this.effects) this.effects.undoAction();
+    this.effects!.undoAction();
     for (const node of this.oldNodeList) {
       this.nodeList.push(node);
       node.parents.add(way);
@@ -676,7 +676,7 @@ export class DeleteRelationAction extends UndoableEntityAction {
     this.setDeleted(false);
     if (relation.id < 0) this.markDirty();
     else this.markClean();
-    if (this.effects) this.effects.undoAction();
+    this.effects!.undoAction();
     for (const m of relation.members) relation.graph.entity(m.type, m.ref)?.parents.add(relation);
     return UndoableAction.SUCCESS;
   }

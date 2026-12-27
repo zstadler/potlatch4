@@ -84,7 +84,7 @@ export class SaveManager {
 
   /** Log in in a popup, with a dialog to cancel it; returns the token, or null (Potlatch 3 OAuthPanel). */
   private async login(): Promise<string | null> {
-    let cancel = () => {};
+    let cancel!: () => void;
     const cancelled = new Promise<void>(resolve => { cancel = resolve; });
     const pending = login(this.host.server(), cancelled);
     const dialog = openDialog('Log in', element('p', '', `Log in to ${this.host.server().name} in the window that opened, to save your changes. Close this dialog to cancel.`));
@@ -134,7 +134,7 @@ export class SaveManager {
     const saveButton = element('button', '', 'Save >');
     const dialog = openDialog('Save Changes', panes, tabs, element('div', 'tv-buttons', dataButton, element('span', 'tv-spacer'), closeLabel, cancel, saveButton));
     dialog.classList.add('sd-dialog');
-    let finish = () => {};
+    let finish!: () => void;
     const finished = new Promise<void>(resolve => { finish = resolve; });
     dialog.addEventListener('close', () => finish());
     cancel.onclick = () => dialog.close();
@@ -307,7 +307,6 @@ export class SaveManager {
       return row;
     });
     const remove = link('Delete', () => {
-      if (selected < 0) return;
       tags.splice(selected, 1);
       this.tagGrid(root, tags);
     });

@@ -81,6 +81,7 @@ let fetchSet = new FetchSet();
 let pending = 0;
 let styleError = '';
 let featuresError = '';
+let loadError = '';
 let lastStatus = '';
 /** Relations downloaded whole, so that they are not fetched again. */
 const completed = new Set<number>();
@@ -104,10 +105,10 @@ function unsupported(): string | null {
   return null;
 }
 
-/** Show a status message, after any stylesheet or map features error so that it stays visible. */
+/** Show a status message, after any stylesheet, map features or download error so that it stays visible. */
 function status(text: string): void {
   lastStatus = text;
-  statusEl.textContent = [styleError, featuresError, text].filter(Boolean).join(' | ');
+  statusEl.textContent = [styleError, featuresError, loadError, text].filter(Boolean).join(' | ');
 }
 
 /** Show whether the user must zoom in to download, or downloads are pending, as Potlatch 3 does. */
@@ -212,8 +213,7 @@ async function loadEntity(type: 'node' | 'way' | 'relation', id: number): Promis
     renderer.invalidate();
     view.redraw();
   } catch (e) {
-    status(`Load failed: ${(e as Error).message}`);
-    return;
+    loadError = `Load failed: ${(e as Error).message}`;
   } finally {
     pending--;
   }
@@ -224,11 +224,10 @@ async function loadEntity(type: 'node' | 'way' | 'relation', id: number): Promis
 function entityNodes(e: Entity): Node[] {
   if (e instanceof Node) return [e];
   if (e instanceof Way) return e.nodes;
-  if (e instanceof Relation) return e.members.flatMap(m => {
+  return (e as Relation).members.flatMap(m => {
     const member = m.type === 'relation' ? undefined : graph.entity(m.type, m.ref);
     return member ? entityNodes(member) : [];
   });
-  return [];
 }
 
 /**
@@ -263,8 +262,7 @@ async function loadBox(box: Box): Promise<void> {
     renderer.invalidate();
     view.redraw();
   } catch (e) {
-    status(`Load failed: ${(e as Error).message}`);
-    return;
+    loadError = `Load failed: ${(e as Error).message}`;
   } finally {
     pending--;
   }
@@ -467,6 +465,8 @@ const ready = (async () => {
   } else {
     await loadData();
   }
+  // Only from here, so that a failed download of the objects in the address stays reported after fitting them.
+  view.map.on('movestart', () => { loadError = ''; });
   await index;
   const select = params.get('select');
   if (select) {

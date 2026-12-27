@@ -9,7 +9,7 @@ function tokenize(src: string): Token[] {
   while (re.lastIndex < src.length && (m = re.exec(src))) {
     if (m[1] !== undefined) tokens.push({ t: 'num', v: Number(m[1]) });
     else if (m[2] !== undefined) tokens.push({ t: 'id', v: m[2] });
-    else if (m[3] !== undefined) tokens.push({ t: 'op', v: m[3] });
+    else tokens.push({ t: 'op', v: m[3] });
   }
   return tokens;
 }

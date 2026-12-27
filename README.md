@@ -18,6 +18,7 @@ npm run dev          # http://localhost:1420
 npm test             # unit tests (MapCSS parser and cascade)
 npm run e2e          # headless Chrome: select, pan, zoom, deselect, node=/way=/relation=, #map=, recorded data
 npm run visual       # headless Chrome: compare views with test/baselines (--update to approve new output)
+npm run coverage     # unit tests and browser checks with code coverage, merged into coverage/report/index.html
 npm run screenshot   # headless Chrome screenshots into screenshots/
 npm run tauri dev    # desktop window
 npm run tauri build  # desktop build

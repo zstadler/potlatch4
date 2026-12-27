@@ -28,6 +28,12 @@ describe('multipolygon assembly', () => {
     expect(seqs[0].nodes.map(n => n.id)).toEqual([1, 2, 3, 4, 1]);
   });
 
+  it('joins ways that come before the first way, in either direction', () => {
+    const g = build({ 1: [0, 0], 2: [1, 0], 3: [1, 1], 4: [0, 1] }, { 10: [2, 3], 11: [1, 2], 12: [1, 4] }, []);
+    const seqs = joinWays([g.ways.get(10)!, g.ways.get(11)!, g.ways.get(12)!]);
+    expect(seqs.map(s => [s.ways.map(w => w.id), s.nodes.map(n => n.id)])).toEqual([[[12, 11, 10], [4, 1, 2, 3]]]);
+  });
+
   it('gives each inner ring only to the outer that contains it', () => {
     const g = build({ ...square(1, 0, 0, 2), ...square(5, 0, 0, 1), ...square(11, 10, 0, 2), ...square(15, 10, 0, 1) },
       { 20: ring(1), 21: ring(5), 22: ring(11), 23: ring(15) }, [[20, 'outer'], [21, 'inner'], [22, 'outer'], [23, 'inner']]);
@@ -36,6 +42,11 @@ describe('multipolygon assembly', () => {
     expect(polys.map(p => p.inners.length)).toEqual([1, 1]);
     expect(polys[0].inners[0][0].id).toBe(5);
     expect(polys[1].inners[0][0].id).toBe(15);
+  });
+
+  it('gives an inner ring that no outer contains to the first it overlaps, and leaves out one that lies in none', () => {
+    const g = build({ ...square(1, 0, 0, 2), ...square(5, 2, 0, 1), ...square(9, 9, 9, 1) }, { 20: ring(1), 21: ring(5), 22: ring(9) }, [[20, 'outer'], [21, 'inner'], [22, 'inner']]);
+    expect(multipolygonRings(g.relations.get(100)!).map(p => p.inners.map(i => i[0].id))).toEqual([[5]]);
   });
 
   it('assembles an outer ring split over several ways, and counts an empty role as outer', () => {
