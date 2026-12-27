@@ -366,6 +366,10 @@ const controller = new EditController(graph, undo, renderer, {
 const tagViewer = new TagViewer(sidebar, undo, graph);
 tagViewer.onSelect = sel => controller.select(sel);
 tagViewer.loadRelation = id => loadEntity('relation', id);
+tagViewer.onDrop = (feature, x, y) => {
+  const at = view.latLonAt(x, y);
+  if (at && view.zoom >= MIN_DATA_ZOOM) controller.createPOI(Object.fromEntries(feature.tags.map(t => [t.k, t.v])), at.lat, at.lon);
+};
 loadMapFeatures('map_features.xml', fetchText).then(mapFeatures => tagViewer.setMapFeatures(mapFeatures), e => {
   featuresError = `Map features failed to load: ${(e as Error).message}`;
   status(lastStatus);

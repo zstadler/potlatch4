@@ -142,6 +142,15 @@ export class MapView {
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
+  /** The lat/lon at a position in the window, or null where the map is not, or is covered. */
+  latLonAt(x: number, y: number): { lat: number; lon: number } | null {
+    const container = this.map.getCanvasContainer();
+    if (!container.contains(document.elementFromPoint(x, y))) return null;
+    const r = container.getBoundingClientRect();
+    const ll = this.map.unproject([x - r.left, y - r.top]);
+    return { lat: ll.lat, lon: ll.lng };
+  }
+
   /** Pass a mouse event on to editing, with its lat/lon. */
   private mouse(type: MapMouseEvent['type'], e: MouseEvent, entity: Entity | null): void {
     const { x, y } = this.point(e);

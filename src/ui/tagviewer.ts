@@ -4,6 +4,7 @@ import { Node as OsmNode, Relation, Way, type Entity, type Graph, type Member } 
 import { changeFeature, escapeHTML, type Feature, type FeatureType, type Input, type MapFeatures } from '../presets/mapfeatures';
 import { editor } from './editors';
 import { openFeatureMenu } from './featuremenu';
+import { PointPalette } from './pointpalette';
 
 /** The text of a new tag row before it is edited (Potlatch 3 TagGrid.addNewTag). */
 const NEW_KEY = '(new tag)';
@@ -33,6 +34,8 @@ export class TagViewer {
   onSelect!: (entities: Entity[]) => void;
   /** Load a relation from the server. */
   loadRelation!: (id: number) => Promise<void>;
+  /** Create a point with a feature's tags where it was dropped in the window. */
+  onDrop!: (feature: Feature, x: number, y: number) => void;
   private root: HTMLElement;
   private undo: UndoStack;
   private graph: Graph;
@@ -54,6 +57,8 @@ export class TagViewer {
   /** The open relation editor, which follows changes too. */
   private editor: { dialog: HTMLDialogElement; viewer: TagViewer; relation: Relation } | null = null;
   private mapFeatures: MapFeatures | null = null;
+  /** The points to drag onto the map, shown while nothing is selected. */
+  private palette: PointPalette | null = null;
   /** The object and feature that the editors are for, and the inputs of the Basic page, chosen when either changes (Potlatch 3 initialiseEditors). */
   private editors: { entity: Entity; feature: Feature; basic: Input[] } | null = null;
   /** The open page of the editors: an input category, or '' for Basic. */
@@ -109,6 +114,7 @@ export class TagViewer {
   /** Use the features of the map features file, once loaded. */
   setMapFeatures(mapFeatures: MapFeatures): void {
     this.mapFeatures = mapFeatures;
+    this.palette = new PointPalette(mapFeatures, (feature, x, y) => this.onDrop(feature, x, y));
     this.render();
     this.editor?.viewer.setMapFeatures(mapFeatures);
   }
@@ -147,7 +153,10 @@ export class TagViewer {
       this.root.append(element('div', 'tv-content', element('p', 'tv-help', 'You have selected multiple items.')));
       return;
     }
-    if (!shown) return;
+    if (!shown) {
+      this.palette?.show(this.root);
+      return;
+    }
     const multiple = shown instanceof EntityCollection;
     if (this.tab === 'members' && !(shown instanceof Relation)) this.tab = 'advanced';
     const content = element('div', 'tv-content');

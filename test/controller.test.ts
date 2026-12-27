@@ -295,6 +295,25 @@ describe('Dragging (Potlatch 3 DragWayNode and DragSelection)', () => {
   });
 });
 
+describe('A point from the point palette (Potlatch 3 dragDropHandler)', () => {
+  it('is created with its tags and selected in one undo step, which leaves nothing behind in any undo and redo', () => {
+    const { graph, undo, c, state } = setup();
+    const tags = { amenity: 'pub' };
+    c.createPOI(tags, 0.001, 0.002);
+    const [n] = c.state.selection as Node[];
+    n.setTag('name', 'A', undo.addAction);
+    expect([n.lat, n.lon, state(), tags]).toEqual([0.001, 0.002, 'SelectedPOINode', { amenity: 'pub' }]);
+    undo.undo();
+    undo.undo();
+    expect([n.deleted, n.modified, undo.canUndo(), graph.nodes.size]).toEqual([true, false, false, 1]);
+    undo.redo();
+    undo.undo();
+    undo.redo();
+    undo.redo();
+    expect([n.deleted, n.tags, undo.canRedo(), graph.nodes.size]).toEqual([false, { amenity: 'pub', name: 'A' }, false, 1]);
+  });
+});
+
 describe('Drawing a way (Potlatch 3 DrawWay)', () => {
   /** Draw at the end of `w`. */
   const draw = (c: EditController, w: Way, editEnd = true, leaveNode = false) => c.setState(new DrawWay(w, editEnd, leaveNode));
