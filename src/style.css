@@ -112,6 +112,12 @@ body { display: flex; flex-direction: column; }
 .ed-sign b { font-size: 16px; line-height: 1; }
 .ed-sign small { font-size: 10px; }
 .ed-sign.ed-unset { opacity: 0.4; }
+.ed-routes { margin-bottom: 6px; }
+.ed-routes a { color: #00c; }
+.ed-heading { font-weight: bold; margin-bottom: 2px; }
+.ed-route { display: flex; align-items: center; gap: 3px; border: 2px inset #ccc; padding: 1px 3px; }
+.ed-route-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; border: 0; padding: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.ed-route .tv-delete { background: #fff; }
 .ed-panel { border: 1px solid gray; margin-bottom: 4px; padding: 2px 4px; }
 .ed-panel summary { cursor: pointer; }
 #options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }

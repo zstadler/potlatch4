@@ -1458,7 +1458,7 @@ try {
   await selectIds(['way', residential]);
   await mapKey('t');
   check('the Basic page has the inputs shown always and those for the tags the object has, as in Potlatch 3', (await edRows()).join('|') === 'Name: אבן גבירול|Oneway: One way|Surface: Asphalt'
-    && await edTabs() === 'Basic*+,Details+,Walk+,Cycle+,Restrictions+', `${(await edRows()).join('|')} ${await edTabs()}`);
+    && await edTabs() === 'Basic*+,Details+,Walk+,Cycle+,Transport+,Restrictions+', `${(await edRows()).join('|')} ${await edTabs()}`);
   const nameField = await edControl('Name:');
   await nameField.click({ count: 3 });
   await p.keyboard.type('A;B');
@@ -1503,7 +1503,7 @@ try {
   check('selected again, the Basic page leaves out the input of the removed tag', (await edRows()).join('|') === 'Name: X|Oneway: Unknown (alternating)', (await edRows()).join('|'));
   await edPage('Details');
   const details = await p.evaluate(() => [...document.querySelectorAll('#sidebar .ed-page > details')].map(d => `${d.querySelector('summary').textContent}${d.open ? ' open' : ''}`).join());
-  check('a category page has all its inputs, those of a subcategory in a closed panel', await edTabs() === 'Basic+,Details*+,Walk+,Cycle+,Restrictions+' && details === 'Physical,Additional names'
+  check('a category page has all its inputs, those of a subcategory in a closed panel', await edTabs() === 'Basic+,Details*+,Walk+,Cycle+,Transport+,Restrictions+' && details === 'Physical,Additional names'
     && (await edRows()).join('|') === 'Name: X|Bridge: Unset|Lanes: |Layer: 0|Surface: Unset|Official classification: |Source: ', `${details} ${(await edRows()).join('|')}`);
   const lanes = await edControl('Lanes:');
   await lanes.click({ count: 3 });
@@ -1579,10 +1579,10 @@ try {
   const accordion = await edTabs();
   await edPage('Details');
   const accordionDetails = await p.evaluate(() => [...document.querySelector('#sidebar .ed-accordion').children].map(e => e.className.includes('ed-page') ? 'page' : e.textContent).join());
-  check('the pages can be sliding panels instead of tabs, as in Potlatch 3', accordion === 'Basic+,Details+,Walk+,Cycle+,Restrictions*+' && accordionDetails === 'Basic,Details,page,Walk,Cycle,Restrictions', `${accordion} ${accordionDetails}`);
+  check('the pages can be sliding panels instead of tabs, as in Potlatch 3', accordion === 'Basic+,Details+,Walk+,Cycle+,Transport+,Restrictions*+' && accordionDetails === 'Basic,Details,page,Walk,Cycle,Transport,Restrictions', `${accordion} ${accordionDetails}`);
   await p.click('#sidebar .tv-view:not([disabled])');
   await tick();
-  check('and back to tabs', await edTabs() === 'Basic+,Details*+,Walk+,Cycle+,Restrictions+');
+  check('and back to tabs', await edTabs() === 'Basic+,Details*+,Walk+,Cycle+,Transport+,Restrictions+');
   const fresh4 = await drawNew({ x: 300, y: 300 });
   await p.evaluate(w => window.p4.graph.ways.get(w).setTag('highway', 'track', window.p4.undo.addAction), fresh4);
   await tick();
@@ -1692,9 +1692,9 @@ try {
   await mapKey('z');
   check('Z undoes it', (await membersOf(r1))[i1] === `way/${tram}/`);
   const members1 = await membersOf(r1);
-  await (await relCell(r1, '.tv-delete')).click();
+  await (await relCell(r1, '.tv-delete')).evaluate(b => { b.click(); b.click(); });
   await tick();
-  check('× removes that membership', (await membersOf(r1)).length === members1.length - 1 && (await relRows()).length === 1);
+  check('× removes that membership, and a second click before the grid is redrawn removes nothing more', (await membersOf(r1)).length === members1.length - 1 && (await relRows()).length === 1);
   await mapKey('z');
   check('Z brings it back in place', JSON.stringify(await membersOf(r1)) === JSON.stringify(members1));
   const members2 = await membersOf(r2);
@@ -2464,6 +2464,14 @@ try {
     await select(['way', way]);
     await clickText('#sidebar button', 'unknown');
     check('the feature menu does not open when no feature is for lines', await ev(() => document.querySelectorAll('.fm-menu').length) === 0);
+    await features(`<mapFeatures><feature name="Stop"><tag k="s" v="1"/><input type="route" name="Plain"><match k="p" v="1"/></input>
+      <input type="route" name="Text"><match k="t" v="1"/><icon>Line \${ref}</icon></input></feature></mapFeatures>`);
+    const stop = await node({ s: '1' });
+    await relation({ p: '1', type: 'route', ref: '5' }, [['node', stop, '']]);
+    await relation({ t: '1', ref: '6' }, [['node', stop, '']]);
+    await select(['node', stop]);
+    const plain = await ev(() => [...document.querySelectorAll('.ed-route-name')].map(e => `${e.textContent} ${e.querySelectorAll('img').length}`).join());
+    check('a route in a list without an icon shows its description, and one without a picture its text', plain === 'route 5 0,Line 6 0', plain);
     await u.close();
   }
   {
@@ -2679,6 +2687,114 @@ try {
     await kp.close();
     await keyServer.close();
     delete process.env.VITE_MAPBOX_TOKEN;
+  }
+  {
+    // The route editor.
+    const { p: r } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
+    const street = 810509487;
+    const ev = (f, ...args) => r.evaluate(f, ...args);
+    const tick = () => new Promise(res => setTimeout(res, 100));
+    const tab = async name => {
+      await ev(n => [...document.querySelectorAll('#sidebar .ed-tab')].find(b => b.textContent === n).click(), name);
+      await tick();
+    };
+    /** The routes listed under a heading: text, direction and its choices. */
+    const routes = heading => ev(h => [...[...document.querySelectorAll('#sidebar .ed-routes')].find(l => l.querySelector('.ed-heading').textContent === h).querySelectorAll('.ed-route')]
+      .map(e => ({ text: e.querySelector('button').innerText.trim(), role: e.querySelector('select').value, roles: [...e.querySelectorAll('option')].map(o => o.text).join(' ') })), heading);
+    /** Click a link in the list under a heading. */
+    const add = async heading => {
+      await ev(h => [...document.querySelectorAll('#sidebar .ed-routes')].find(l => l.querySelector('.ed-heading').textContent === h).querySelector('a').click(), heading);
+      await tick();
+    };
+    const members = id => ev(([i, w]) => window.p4.graph.relations.get(i).members.map((m, n) => (m.ref === w ? `${n}:${m.role}` : '')).filter(Boolean).join(), [id, street]);
+    const undos = () => ev(() => window.p4.undo.undoActions.length);
+    const press = async (k, shift = false) => {
+      await ev(() => document.activeElement.blur());
+      if (shift) await r.keyboard.down('Shift');
+      await r.keyboard.press(k);
+      if (shift) await r.keyboard.up('Shift');
+      await tick();
+    };
+    await ev(w => window.p4.controller.select([window.p4.graph.ways.get(w)]), street);
+    await press('t');
+    const basic = await routes('Bus Route');
+    await tab('Transport');
+    const buses = await routes('Bus Route');
+    const refs = buses.map(b => parseInt(b.text.replace(/\D+/, ''), 10));
+    const drawn = await ev(() => [...document.querySelectorAll('.ed-route img')].every(i => i.complete && i.naturalWidth > 0));
+    check('a street lists its bus routes on the Transport and Basic pages, by number, with icon and direction', buses.length === 15 && JSON.stringify(basic) === JSON.stringify(buses) && drawn
+      && refs.join() === [...refs].sort((a, b) => a - b).join() && buses.every(b => b.role === '' && b.roles === '>> << <>'), JSON.stringify(buses));
+
+    const id = 12458892;
+    const place = Number((await members(id)).split(':')[0]);
+    const selector = `#sidebar select[data-key="Bus Route/${id}/${place}"]`;
+    await r.focus(selector);
+    await r.select(selector, 'forward');
+    await tick();
+    const forward = await members(id);
+    const focused = await ev(s => document.activeElement === document.querySelector(s), selector);
+    const reordered = (await routes('Bus Route')).map(b => b.text).join() !== buses.map(b => b.text).join();
+    const roleSteps = [];
+    for (const k of ['z', 'Z', 'z', 'Z', 'z']) {
+      await press(k, k === 'Z');
+      roleSteps.push(await members(id));
+    }
+    check('choosing a direction sets the role in place, in one undo step, and keeps the order of the list and the focus', forward === `${place}:forward` && focused && !reordered
+      && roleSteps.join() === [`${place}:`, forward, `${place}:`, forward, `${place}:`].join() && await undos() === 0, JSON.stringify([forward, focused, reordered, roleSteps]));
+
+    const twice = await ev(w => window.p4.graph.createRelation({ type: 'route', route: 'bus', ref: '1', operator: 'A & <b>' },
+      [{ type: 'way', ref: w, role: 'link' }, { type: 'way', ref: 810509487 + 1, role: '' }, { type: 'way', ref: w, role: 'backward' }], window.p4.undo.addAction).id, street);
+    await tick();
+    const [first, second] = await routes('Bus Route');
+    check('a street that is twice in a route is listed twice, and a role that is not a direction shows as it is, unlike Potlatch 3', first.text === 'A & <b> 1' && first.role === 'link' && first.roles === '>> << <> link'
+      && second.text === first.text && second.role === 'backward' && second.roles === '>> << <>', JSON.stringify([first, second]));
+    await ev(() => {
+      const del = document.querySelector('#sidebar .ed-route .tv-delete');
+      del.click();
+      del.click();
+    });
+    await tick();
+    const left = await members(twice);
+    await press('z');
+    const back = await members(twice);
+    check('removing the street from one place in a route, also with a second click before the list is redrawn, leaves the other, unlike Potlatch 3, in one undo step', left === '1:backward' && back === '0:link,2:backward', `${left} ${back}`);
+
+    await ev(() => document.querySelector('#sidebar .ed-route-name').click());
+    await tick();
+    const opened = await ev(() => document.querySelector('dialog .tv-id').textContent);
+    await r.click('dialog .tv-close');
+    check('a click on a route opens it', opened.startsWith(`Relation: ${twice}`), opened);
+
+    await add('Bus Route');
+    const offered = await ev(() => [...document.querySelectorAll('dialog .tv-list option')].map(o => window.p4.graph.relations.get(Number(o.value)).tags));
+    const free = await ev(w => {
+      const o = [...document.querySelectorAll('dialog .tv-list option')].find(e => !window.p4.graph.relations.get(Number(e.value)).members.some(m => m.ref === w));
+      return Number(o.value);
+    }, street);
+    await r.select('dialog .tv-list', String(free));
+    await ev(() => [...document.querySelectorAll('dialog button')].find(b => b.textContent === 'Select').click());
+    await tick();
+    const added = await members(free);
+    check('"Add to a route" offers only routes of its kind, and adds the street to the one picked', offered.length === 27 && offered.every(t => t.type === 'route' && t.route === 'bus') && /^\d+:$/.test(added)
+      && (await routes('Bus Route')).length === 18, `${offered.length} ${added} ${(await routes('Bus Route')).length}`);
+
+    await tab('Walk');
+    const walks = await routes('Regional Walking Route');
+    await add('Regional Walking Route');
+    const none = await ev(() => document.querySelector('dialog p').textContent);
+    await ev(() => [...document.querySelectorAll('dialog button')].find(b => b.textContent === 'New Relation...').click());
+    await tick();
+    const made = await ev(() => {
+      const rel = window.p4.graph.relations.get(Math.min(...window.p4.graph.relations.keys()));
+      return JSON.stringify([rel.tags, rel.members]);
+    });
+    await r.click('dialog .tv-close');
+    const shown = await ev(() => { const e = document.querySelector('.ed-route'); return `${e.style.background} ${e.style.color}`; });
+    check('a new route from the list has its tags and the street, and shows in the list in its colours', walks.length === 0 && none === 'No relations available' && (await routes('Regional Walking Route')).length === 1 && shown === 'cyan white'
+      && made === JSON.stringify([{ type: 'route', route: 'hiking', network: 'rwn' }, [{ type: 'way', ref: street, role: '' }]]), `${none} ${made} ${shown}`);
+    await tab('Transport');
+    await r.screenshot({ path: 'screenshots/e2e-routes.png' });
+    await r.close();
   }
   {
     // The point palette.

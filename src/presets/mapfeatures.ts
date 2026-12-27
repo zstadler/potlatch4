@@ -15,8 +15,10 @@ export type FeatureType = 'point' | 'line' | 'area' | 'relation';
 export type Presence = 'always' | 'onTagMatch' | 'withCategory';
 /** A value of a choice input; `match` gives other values that select it (Potlatch 3 Choice). */
 export type Choice = { value: string; text: string; description: string; icon: string | null; match: RegExp | null };
+/** A tag of the relations that an input is about, with the values that match (Potlatch 3 relationTagPatterns). */
+export type RelationTag = { k: string; values: string[] };
 /** The input types that have editors (Potlatch 3 EditorFactory.createFactory). */
-const INPUT_TYPES = ['freetext', 'checkbox', 'choice', 'slider', 'number', 'speed'];
+const INPUT_TYPES = ['freetext', 'checkbox', 'choice', 'slider', 'number', 'speed', 'route'];
 /** Sort orders of the input priorities, below those of inputs without a subcategory (Potlatch 3 EditorFactory.getPriority). */
 const PRIORITIES: Record<string, number> = { highest: 10, high: 8, normal: 5, low: 2, lowest: 0 };
 
@@ -31,6 +33,10 @@ export class Input {
   readonly presence: Presence;
   readonly sortOrder: number;
   readonly choices: Choice[];
+  /** The tags of the relations that the input is about. */
+  readonly relationTags: RelationTag[];
+  /** The icon of a relation in the input's list: its image, colours and content, HTML with variables. */
+  readonly icon: { image: string | null; background: string | null; foreground: string | null; html: string } | null;
   private readonly attrs: Record<string, string>;
 
   /** Read an input from its element. */
@@ -47,6 +53,9 @@ export class Input {
     this.sortOrder = (PRIORITIES[el.getAttribute('priority') ?? ''] ?? PRIORITIES.normal) + (this.subcategory ? 0 : 11);
     this.choices = children(el, 'choice').map(c => ({ value: c.getAttribute('value') ?? '', text: c.getAttribute('text') ?? '', description: c.getAttribute('description') ?? '',
       icon: c.getAttribute('icon'), match: c.getAttribute('match') ? new RegExp(`^(${c.getAttribute('match')})$`) : null }));
+    this.relationTags = children(el, 'match').map(m => ({ k: m.getAttribute('k') ?? '', values: (m.getAttribute('v') ?? '').split('|') }));
+    const icon = children(el, 'icon')[0];
+    this.icon = icon ? { image: icon.getAttribute('image'), background: icon.getAttribute('background'), foreground: icon.getAttribute('foreground'), html: contentXML(icon) } : null;
   }
 
   /** An attribute of the input, or `fallback` without it. */
@@ -56,8 +65,19 @@ export class Input {
 
   /** Whether the input is shown on the Basic tab for an object (Potlatch 3 Presence.isEditorPresent). */
   isOnBasicTab(entity: Entity): boolean {
-    return this.presence === 'always' || (this.presence === 'onTagMatch' && entity.tags[this.key] !== undefined);
+    return this.presence === 'always' || (this.presence === 'onTagMatch' && (this.type === 'route' ? this.memberships(entity).length > 0 : entity.tags[this.key] !== undefined));
   }
+
+  /** An object's memberships in the relations that the input is about, by description (Potlatch 3 RelationMemberEditor.matchedRelations). */
+  memberships(entity: Entity): Entity['memberships'] {
+    return entity.memberships.filter(m => hasRelationTags(m.relation, this.relationTags))
+      .sort((a, b) => a.relation.getDescription().localeCompare(b.relation.getDescription(), undefined, { numeric: true }) || a.relation.id - b.relation.id);
+  }
+}
+
+/** Whether a relation has one of the values of each tag (Potlatch 3 Connection.getMatchingRelationIDs). */
+export function hasRelationTags(relation: Relation, tags: RelationTag[]): boolean {
+  return tags.every(t => t.values.includes(relation.tags[t.k]));
 }
 
 /** Variables in an icon's HTML: ${key} or ${key|other key|...}, the first with a value (Potlatch 3 Feature.variablesPattern). */
@@ -97,7 +117,7 @@ export class Feature {
     this.categories = children(el, 'category').map(text);
     this.description = children(el, 'description')[0] ? text(children(el, 'description')[0]) : null;
     this.types = new Set(['point', 'line', 'area', 'relation'].filter(t => children(el, t).length > 0));
-    this.iconHTML = icon ? [...icon.childNodes].map(n => new XMLSerializer().serializeToString(n)).join('') : null;
+    this.iconHTML = icon ? contentXML(icon) : null;
     this.tags = children(el, 'tag').map(t => ({ k: t.getAttribute('k') ?? '', v: t.getAttribute('v') ?? '', vmatch: t.getAttribute('vmatch') ?? '' }));
     this.withins = children(el, 'within').map(w => {
       const within: Within = { entity: w.getAttribute('entity') ?? '', k: w.getAttribute('k') ?? '' };
@@ -123,14 +143,9 @@ export class Feature {
     return t.v === '*' ? `https://wiki.openstreetmap.org/wiki/Key:${t.k}` : `https://wiki.openstreetmap.org/wiki/Tag:${t.k}=${t.v}`;
   }
 
-  /**
-   * The icon's HTML for an object, with each variable replaced by the first of its keys with a value, and an empty
-   * "()" left out (Potlatch 3 Feature.makeHTMLIcon). Values are escaped.
-   */
+  /** The icon's HTML for an object. */
   htmlDetails(entity: Entity): string {
-    if (this.iconHTML === null) return '';
-    const html = this.iconHTML.replace(VARIABLES, (_, keys: string) => escapeHTML(keys.split('|').map(k => entity.tags[k]).find(v => v) ?? ''));
-    return html.replace('()', '');
+    return this.iconHTML === null ? '' : fillIn(this.iconHTML, entity);
   }
 
   /** Whether an object has the feature's tags and parents (Potlatch 3 MapFeatures.findMatchingFeature). */
@@ -142,6 +157,15 @@ export class Feature {
     }
     return this.withins.every(w => countParentObjects(entity, w) >= (w.minimum || 1));
   }
+}
+
+/**
+ * An icon's HTML for an object, with each variable replaced by the first of its keys with a value, and an empty "()"
+ * left out (Potlatch 3 Feature.makeHTMLIcon). Values are escaped.
+ */
+export function fillIn(iconHTML: string, entity: Entity): string {
+  const html = iconHTML.replace(VARIABLES, (_, keys: string) => escapeHTML(keys.split('|').map(k => entity.tags[k]).find(v => v) ?? ''));
+  return html.replace('()', '');
 }
 
 /** The features of the map features file, in its order (Potlatch 3 MapFeatures). */
@@ -232,6 +256,11 @@ function countParentObjects(entity: Entity, within: Within): number {
 /** The child elements of an element with a tag name. */
 function children(el: Element, tagName: string): Element[] {
   return [...el.childNodes].filter((n): n is Element => n.nodeType === 1 && (n as Element).tagName === tagName);
+}
+
+/** The content of an element as XML. */
+function contentXML(el: Element): string {
+  return [...el.childNodes].map(n => new XMLSerializer().serializeToString(n)).join('');
 }
 
 /** The text of an element, trimmed. */
