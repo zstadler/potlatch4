@@ -18,7 +18,7 @@ function setup() {
   } as unknown as Renderer;
   const map: EditorMap = {
     toLatLon: (x, y) => ({ lat: -y * PIXEL, lon: x * PIXEL }), toPoint: (lat, lon) => ({ x: lon / PIXEL, y: -lat / PIXEL }),
-    bounds: () => ({ west: 0, south: -800 * PIXEL, east: 1000 * PIXEL, north: 0 }), panTo: vi.fn(), redraw: vi.fn(), redrawDrag: vi.fn()
+    bounds: () => ({ west: 0, south: -800 * PIXEL, east: 1000 * PIXEL, north: 0 }), isEditable: () => true, panTo: vi.fn(), redraw: vi.fn(), redrawDrag: vi.fn()
   };
   const c = new EditController(graph, undo, renderer, map);
   const done = (action: { doAction(): number }) => { action.doAction(); };
@@ -311,6 +311,28 @@ describe('A point from the point palette (Potlatch 3 dragDropHandler)', () => {
     undo.redo();
     undo.redo();
     expect([n.deleted, n.tags, undo.canRedo(), graph.nodes.size]).toEqual([false, { amenity: 'pub', name: 'A' }, false, 1]);
+  });
+});
+
+describe('A click on empty map with nothing selected (Potlatch 3 NoSelection)', () => {
+  it('starts a way only where the map is zoomed in enough to edit', () => {
+    const { graph, undo, map, mouse, state } = setup();
+    map.isEditable = () => false;
+    mouse('down', 5, 5);
+    mouse('up', 5, 5);
+    expect([state(), undo.canUndo(), graph.nodes.size, graph.ways.size]).toEqual(['NoSelection', false, 0, 0]);
+    map.isEditable = () => true;
+    mouse('down', 5, 5);
+    mouse('up', 5, 5);
+    expect([state(), undo.canUndo(), graph.nodes.size, graph.ways.size]).toEqual(['DrawWay', true, 1, 1]);
+  });
+
+  it('deselects at any zoom', () => {
+    const { c, undo, map, way, mouse, state } = setup();
+    c.select([way([[0, 0], [100, 0]])]);
+    map.isEditable = () => false;
+    mouse('up', 5, 50);
+    expect([state(), undo.canUndo()]).toEqual(['NoSelection', false]);
   });
 });
 
