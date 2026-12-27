@@ -2778,6 +2778,20 @@ try {
     refused.push(await nothing());
     check('a drop outside the map or on the options, with the right button, after a cancelled drag, or where Potlatch 3 allows no editing, below zoom 15, adds nothing', refused.every(Boolean), refused.join());
 
+    const clicked = [];
+    for (const zoom of [13, 14.9, 15]) {
+      await ev(z => window.p4.view.map.jumpTo({ zoom: z - 1 }), zoom);
+      await tick();
+      const over = await ev(() => window.p4.renderer.hitTest(370, 480)?.id ?? 'empty');
+      await d.mouse.click(target.x, target.y);
+      await tick();
+      const s = await now();
+      clicked.push([zoom, over, s.state, s.undo].join(' '));
+    }
+    await d.keyboard.press('z');
+    await tick();
+    check('a click on empty map starts a way from zoom 15 only, as in Potlatch 3', clicked.join() === '13 empty NoSelection 0,14.9 empty NoSelection 0,15 empty DrawWay 1' && await nothing(), clicked.join());
+
     const scrolled = await ev(async () => {
       const { controller, graph } = window.p4;
       const panel = document.querySelector('.pp-panel');

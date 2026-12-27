@@ -25,6 +25,8 @@ export interface EditorMap {
   toPoint(lat: number, lon: number): { x: number; y: number };
   /** Visible bounds in degrees. */
   bounds(): { west: number; south: number; east: number; north: number };
+  /** Whether the map is zoomed in enough to add a way or a point (Potlatch 3 Map.isEditable). */
+  isEditable(): boolean;
   /** Centre the map on lat/lon. */
   panTo(lat: number, lon: number): void;
   /** Redraw the data. */
@@ -372,7 +374,7 @@ export class NoSelection extends ControllerState {
   override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
     const cs = this.sharedMouseEvents(event, entity);
     if (cs) return cs;
-    if (event.type === 'up' && focusOf(entity) === null) {
+    if (event.type === 'up' && focusOf(entity) === null && this.controller.map.isEditable()) {
       const begin = new BeginWayAction();
       const startNode = this.controller.graph.createNode({}, event.lat, event.lon, begin.push);
       const way = this.controller.graph.createWay({}, [startNode], begin.push);

@@ -359,6 +359,7 @@ const controller = new EditController(graph, undo, renderer, {
   },
   toPoint: (lat, lon) => view.map.project([lon, lat]),
   bounds: () => view.bounds(),
+  isEditable: () => view.zoom >= MIN_DATA_ZOOM,
   panTo: (lat, lon) => view.map.panTo([lon, lat]),
   redraw: () => view.redraw(),
   redrawDrag: () => view.redrawDrag()
@@ -368,7 +369,7 @@ tagViewer.onSelect = sel => controller.select(sel);
 tagViewer.loadRelation = id => loadEntity('relation', id);
 tagViewer.onDrop = (feature, x, y) => {
   const at = view.latLonAt(x, y);
-  if (at && view.zoom >= MIN_DATA_ZOOM) controller.createPOI(Object.fromEntries(feature.tags.map(t => [t.k, t.v])), at.lat, at.lon);
+  if (at && controller.map.isEditable()) controller.createPOI(Object.fromEntries(feature.tags.map(t => [t.k, t.v])), at.lat, at.lon);
 };
 loadMapFeatures('map_features.xml', fetchText).then(mapFeatures => tagViewer.setMapFeatures(mapFeatures), e => {
   featuresError = `Map features failed to load: ${(e as Error).message}`;
