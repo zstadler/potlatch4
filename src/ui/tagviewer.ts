@@ -1,10 +1,11 @@
 import { CompositeUndoableAction, type Perform, type UndoStack } from '../osm/actions';
 import { DIFFERENT, EntityCollection } from '../osm/collection';
 import { Node as OsmNode, Relation, Way, type Entity, type Graph, type Member } from '../osm/model';
-import { changeFeature, escapeHTML, type Feature, type FeatureType, type Input, type MapFeatures } from '../presets/mapfeatures';
+import { changeFeature, escapeHTML, hasRelationTags, type Feature, type FeatureType, type Input, type MapFeatures, type RelationTag } from '../presets/mapfeatures';
 import { editor } from './editors';
 import { openFeatureMenu } from './featuremenu';
 import { PointPalette } from './pointpalette';
+import { routeEditor } from './routeeditor';
 
 /** The text of a new tag row before it is edited (Potlatch 3 TagGrid.addNewTag). */
 const NEW_KEY = '(new tag)';
@@ -298,7 +299,10 @@ export class TagViewer {
     menu.onclick = () => this.relationMenu(menu, shown, m);
     const del = element('button', 'tv-delete', '×');
     del.title = 'Remove from this relation';
-    del.onclick = () => this.removeFromRelation(shown, m);
+    del.onclick = () => {
+      del.disabled = true;
+      this.removeFromRelation(shown, m);
+    };
     const id = element('td', '', m.index === -1 ? String(m.relation.id) : key);
     const row = element('tr', '', description, id, element('td', '', role), element('td', '', menu, del));
     row.classList.toggle('selected', key === this.selectedMembership);
@@ -393,9 +397,12 @@ export class TagViewer {
     else rel.appendMember({ type: shown.type, ref: shown.id, role: '' }, performAction);
   }
 
-  /** Pick relations other than a shown relation itself to add the shown objects to, or a new or loaded one (Potlatch 3 RelationSelectPanel). */
-  private addToRelation(shown: Entity | EntityCollection): void {
-    const titles = [...this.graph.relations.values()].filter(r => !r.deleted && r !== shown).map(r => ({ label: r.getDescription(), id: r.id }));
+  /**
+   * Pick relations with some tags, other than a shown relation itself, to add the shown objects to, or a new one with
+   * the first value of each tag, or a loaded one (Potlatch 3 RelationSelectPanel).
+   */
+  private addToRelation(shown: Entity | EntityCollection, relationTags: RelationTag[] = []): void {
+    const titles = [...this.graph.relations.values()].filter(r => !r.deleted && r !== shown && hasRelationTags(r, relationTags)).map(r => ({ label: r.getDescription(), id: r.id }));
     titles.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
     const list = element('select', 'tv-list');
     list.multiple = true;
@@ -416,7 +423,7 @@ export class TagViewer {
     };
     newRelation.onclick = () => {
       const entities = shown instanceof EntityCollection ? shown.entities : [shown];
-      const rel = this.graph.createRelation({}, entities.map(e => ({ type: e.type, ref: e.id, role: '' })), this.undo.addAction);
+      const rel = this.graph.createRelation(Object.fromEntries(relationTags.map(t => [t.k, t.values[0]])), entities.map(e => ({ type: e.type, ref: e.id, role: '' })), this.undo.addAction);
       dialog.close();
       this.openRelationEditor(rel);
     };
@@ -482,7 +489,7 @@ export class TagViewer {
     const header = element('div', 'tv-feature', element('div', 'tv-feature-row', icon, details), element('div', 'tv-feature-row', name));
     if (feature) {
       if (feature.image) icon.append(Object.assign(document.createElement('img'), { src: feature.image, alt: '' }));
-      details.innerHTML = feature.htmlDetails(entity).replace(/<font size="(\d+)pt">/g, '<span style="font-size: $1px">').replace(/<\/font>/g, '</span>');
+      details.innerHTML = fontsToSpans(feature.htmlDetails(entity));
       const help = feature.helpURL;
       if (help) {
         const a = Object.assign(document.createElement('a'), { href: help, target: 'potlatch_help', className: 'tv-feature-help', title: 'Help' });
@@ -513,13 +520,15 @@ export class TagViewer {
     const rank = (c: string) => (CATEGORY_ORDER.includes(c) ? CATEGORY_ORDER.indexOf(c) : CATEGORY_ORDER.length);
     categories.sort((a, b) => rank(a) - rank(b));
     const setTag = (key: string, value: string | null) => entity.setTag(key, value, this.undo.addAction);
+    const inputEditor = (input: Input) => (input.type === 'route'
+      ? routeEditor(input, entity, this.undo.addAction, r => this.openRelationEditor(r), () => this.addToRelation(entity, input.relationTags)) : editor(input, entity, setTag));
     const pageContent = (category: string): HTMLElement => {
-      if (category === '') return element('div', 'ed-page', ...this.editors!.basic.map(i => editor(i, entity, setTag)));
+      if (category === '') return element('div', 'ed-page', ...this.editors!.basic.map(inputEditor));
       const page = element('div', 'ed-page');
       const panels = new Map<string, HTMLElement>();
       for (const input of feature.inputs.filter(i => i.category === category)) {
         if (!input.subcategory) {
-          page.append(editor(input, entity, setTag));
+          page.append(inputEditor(input));
           continue;
         }
         let panel = panels.get(input.subcategory);
@@ -532,7 +541,7 @@ export class TagViewer {
           panels.set(input.subcategory, panel);
           page.append(panel);
         }
-        panel.append(editor(input, entity, setTag));
+        panel.append(inputEditor(input));
       }
       return page;
     };
@@ -697,6 +706,11 @@ export function openDialog(title: string, ...content: (globalThis.Node | string)
   document.body.append(dialog);
   dialog.showModal();
   return dialog;
+}
+
+/** An icon's HTML with its font elements as spans, their sizes in pixels. */
+export function fontsToSpans(html: string): string {
+  return html.replace(/<font size="(\d+)pt">/g, '<span style="font-size: $1px">').replace(/<\/font>/g, '</span>');
 }
 
 /** A link-style button (Potlatch 3 LinkButton). */

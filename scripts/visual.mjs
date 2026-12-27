@@ -21,16 +21,22 @@ const VIEWS = {
   'jerusalem-z18-node': '?bg=none&way=1078556618',
   'jerusalem-z18-multiple': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
   'jerusalem-z18-drawing': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
-  'tag-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
+  'tag-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'route-list': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
 /** Views whose screenshot is of the tag panel rather than the map. */
-const PANELS = new Set(['tag-panel']);
+const PANELS = new Set(['tag-panel', 'route-list']);
 /** Edits made before a view's screenshot, run in the page. */
 const SETUP = {
   'tag-panel': () => {
     const { controller, graph, tagViewer } = window.p4;
     tagViewer.selectAdvancedPanel();
     controller.select([graph.ways.get(1333350164)]);
+  },
+  'route-list': () => {
+    const { controller, graph } = window.p4;
+    controller.select([graph.ways.get(810509487)]);
+    [...document.querySelectorAll('.ed-tab')].find(b => b.textContent === 'Transport').click();
   },
   'jerusalem-z18-node': () => {
     const { controller, graph } = window.p4;

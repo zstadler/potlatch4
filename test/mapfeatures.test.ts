@@ -57,11 +57,11 @@ describe('The map features file (Potlatch 3 map_features.xml)', () => {
     expect(mf.findMatchingFeature(node({}))).toBeNull();
   });
 
-  it('has editors for its inputs, apart from routes and turn restrictions, and every choice icon', () => {
+  it('has editors for its inputs, apart from turn restrictions, and every choice and route icon', () => {
     const inputs = new Set(mf.features.flatMap(f => f.inputs));
     expect(inputs.size).toBeGreaterThan(100);
-    expect(new Set([...inputs].map(i => i.type))).toEqual(new Set(['freetext', 'checkbox', 'choice', 'slider', 'number', 'speed']));
-    for (const icon of [...inputs].flatMap(i => i.choices.map(c => c.icon)).filter(i => i !== null)) {
+    expect(new Set([...inputs].map(i => i.type))).toEqual(new Set(['freetext', 'checkbox', 'choice', 'slider', 'number', 'speed', 'route']));
+    for (const icon of [...inputs].flatMap(i => [...i.choices.map(c => c.icon), i.icon?.image ?? null]).filter(i => i !== null)) {
       expect(existsSync(new URL(`../public/${icon}`, import.meta.url)), icon!).toBe(true);
     }
   });
@@ -164,7 +164,7 @@ describe('Map features (Potlatch 3 MapFeatures and Feature)', () => {
   it('collects the inputs of input sets, also nested, and sorts them by priority, subcategory and name', async () => {
     const mf = await parse(`<mapFeatures>
       <inputSet id="names"><input type="freetext" key="name" name="name"/><inputSet ref="more"/></inputSet>
-      <inputSet id="more"><input type="freetext" key="b" name="Beta" subcategory="Sub" priority="highest"/><input type="route" key="r" name="Route"/></inputSet>
+      <inputSet id="more"><input type="freetext" key="b" name="Beta" subcategory="Sub" priority="highest"/><input type="turn" key="r" name="Turn"/></inputSet>
       <feature name="A"><inputSet ref="names"/><inputSet ref="missing"/>
         <input type="checkbox" key="c" name="Alpha" priority="low"/><input type="number" key="h" name="High" priority="high"/></feature>
       <feature name="B"><inputSet ref="names"/></feature></mapFeatures>`);
@@ -186,6 +186,29 @@ describe('Map features (Potlatch 3 MapFeatures and Feature)', () => {
     expect([lanes.attr('minimum', '0'), lanes.attr('maximum', '100')]).toEqual(['1', '100']);
     expect([oneway, lanes, note].map(i => i.isOnBasicTab(node({})))).toEqual([true, false, false]);
     expect([oneway, lanes, note].map(i => i.isOnBasicTab(node({ lanes: '2', note: 'x' })))).toEqual([true, true, false]);
+  });
+
+  it('lists an object\'s places in the relations with an input\'s tags, by description, on the Basic tab when it has any', async () => {
+    const mf = await parse(`<mapFeatures><feature name="A"><input type="route" name="Walks">
+      <match k="type" v="route"/><match k="route" v="hiking|foot"/><icon image="r.png" background="red"><b>\${ref}</b></icon></input></feature></mapFeatures>`);
+    const [walks] = mf.features[0].inputs;
+    const graph = new Graph();
+    const { addAction } = new UndoStack();
+    const n = graph.createNode({}, 0, 0, addAction);
+    const other = graph.createNode({}, 0, 0, addAction);
+    const relation = (tags: Record<string, string>, ...roles: string[]) =>
+      graph.createRelation(tags, [{ type: 'node', ref: other.id, role: 'x' }, ...roles.map(role => ({ type: 'node' as const, ref: n.id, role }))], addAction);
+    relation({ type: 'route', route: 'bus', ref: '1' }, '');
+    relation({ type: 'route' }, '');
+    expect([walks.memberships(n), walks.isOnBasicTab(n)]).toEqual([[], false]);
+    relation({ type: 'route', route: 'foot', ref: '10' }, 'forward', 'backward');
+    relation({ type: 'route', route: 'foot', ref: '9' }, '');
+    relation({ type: 'route', route: 'hiking', ref: '2' });
+    relation({ type: 'route', route: 'foot', ref: '9' }, 'link');
+    expect(walks.memberships(n).map(m => `${m.relation.tags.ref} ${m.position} ${m.role}`)).toEqual(['9 1 link', '9 1 ', '10 1 forward', '10 2 backward']);
+    expect(walks.isOnBasicTab(n)).toBe(true);
+    expect([walks.relationTags, walks.icon]).toEqual([[{ k: 'type', values: ['route'] }, { k: 'route', values: ['hiking', 'foot'] }],
+      { image: 'r.png', background: 'red', foreground: null, html: '<b>${ref}</b>' }]);
   });
 
   it('changes an object to another feature in one undo step, keeping the other tags (Potlatch 3 changeFeatureType)', async () => {
@@ -227,10 +250,11 @@ describe('Map features (Potlatch 3 MapFeatures and Feature)', () => {
 
   it('reads elements without their attributes as empty, and a feature without an icon has no icon text', async () => {
     const mf = await parse(`<mapFeatures><category/><feature>
-      <tag/><within/><input type="choice"><choice/></input><input/></feature></mapFeatures>`);
+      <tag/><within/><input type="choice"><choice/><match/></input><input/></feature></mapFeatures>`);
     const f = mf.features[0];
     expect([mf.categories, f.tags, f.withins]).toEqual([[{ id: '', name: '' }], [{ k: '', v: '', vmatch: '' }], [{ entity: '', k: '' }]]);
     expect(f.inputs.map(i => [i.type, i.key, i.name, i.choices])).toEqual([['choice', '', '', [{ value: '', text: '', description: '', icon: null, match: null }]]]);
+    expect(f.inputs[0].relationTags).toEqual([{ k: '', values: [''] }]);
     expect(f.htmlDetails(node({}))).toBe('');
     await expect(parse('<mapFeatures><include/></mapFeatures>', { '': '<feature name="Included"/>' })).resolves.toMatchObject({ features: [{ name: 'Included' }] });
   });
