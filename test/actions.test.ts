@@ -4,6 +4,7 @@ import {
   AddNodeToWayAction, BeginWayAction, CompositeUndoableAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
   RemoveNodeByIndexAction, ReplaceNodeWithNewAction, SplitWayAction, UndoableAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../src/osm/actions';
+import { circularise, quadrilateralise, simplify, straighten } from '../src/edit/shapes';
 import { DIFFERENT, EntityCollection } from '../src/osm/collection';
 import { Graph, Way, type Node, type Relation } from '../src/osm/model';
 
@@ -948,6 +949,29 @@ describe('Undo and redo in any balanced order change nothing', () => {
         undo.addAction(several);
       }
     });
+  });
+
+  it('for shapes that move, add and delete nodes', () => {
+    const shape = () => {
+      const g = small();
+      g.loadJSON({ elements: [
+        { type: 'node', id: 6, lat: 0.003, lon: 0, version: 1 },
+        { type: 'node', id: 7, lat: 0.003, lon: 0.0011, version: 1 },
+        { type: 'node', id: 8, lat: 0.004, lon: 0.001, version: 1 },
+        { type: 'node', id: 9, lat: 0.0041, lon: 0, version: 1 },
+        { type: 'way', id: 12, version: 1, nodes: [6, 7, 8, 9, 6] },
+        { type: 'node', id: 13, lat: 0.0001, lon: 0.001, version: 1 },
+        { type: 'way', id: 14, version: 1, nodes: [1, 13, 2] }
+      ] } as never);
+      return g;
+    };
+    check((g, undo) => {
+      const area = g.ways.get(12)!;
+      quadrilateralise(area, undo.addAction);
+      circularise(area, (tags, lat, lon, p) => g.createNode(tags, lat, lon, p), undo.addAction);
+      simplify(area, () => true, 0.0002, undo.addAction);
+      straighten(g.ways.get(14)!, () => true, undo.addAction);
+    }, shape);
   });
 
   it('for drawing ways from empty map and from existing nodes', () => {

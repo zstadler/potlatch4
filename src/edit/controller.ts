@@ -4,6 +4,7 @@ import {
 } from '../osm/actions';
 import { Entity, Graph, Node, Relation, Way, type Tags } from '../osm/model';
 import type { Renderer } from '../render/renderer';
+import { circularise, quadrilateralise, simplify, straighten } from './shapes';
 
 /** A mouse event on the map, in map pixels and degrees (Potlatch 3 MouseEvent with localX/localY). */
 export interface MapMouseEvent {
@@ -78,6 +79,8 @@ export class EditController {
   clipboards: { node?: Tags; way?: Tags } = {};
   /** Relation memberships copied from the last node and way left, for Shift+R (Potlatch 3 relationClipboards). */
   relationClipboards: { node?: { relation: Relation; role: string }[]; way?: { relation: Relation; role: string }[] } = {};
+  /** How far simplifying may move a line, in degrees (Potlatch 3 simplify_tolerance). */
+  simplifyTolerance = 0.00005;
   /** The last mouse position, for keys that act at the mouse (Potlatch 3 layer.mouseX/mouseY). */
   mouse = { x: 0, y: 0 };
 
@@ -163,6 +166,44 @@ export class EditController {
     const undo = new CompositeUndoableAction('Reverse direction of objects');
     for (const e of this.state.selection) if (e instanceof Way) e.reverseNodes(undo.push);
     this.undo.addAction(undo);
+  }
+
+  /** Straighten the selected ways as one action. Potlatch 3 skips the ways after one that is too bendy (Potlatch 3 Toolbox.doStraighten). */
+  straightenSelection(): void {
+    const undo = new CompositeUndoableAction('Straighten objects');
+    const bendy = this.selectedWays.filter(w => !straighten(w, n => this.onScreen(n), undo.push));
+    this.undo.addAction(undo);
+    if (bendy.length > 0) this.onAlert('Too bendy to straighten');
+  }
+
+  /** Make the selected areas round as one action (Potlatch 3 Toolbox.doCircularise). */
+  circulariseSelection(): void {
+    const undo = new CompositeUndoableAction('Make objects circular');
+    for (const w of this.selectedWays) circularise(w, this.createNode, undo.push);
+    this.undo.addAction(undo);
+  }
+
+  /** Make the selected areas, and those of the selected nodes, right-angled as one action (Potlatch 3 Toolbox.doQuadrilateralise). */
+  quadrilateraliseSelection(): void {
+    this.quadrilateralise(this.selectedAreas);
+  }
+
+  /** Make areas right-angled as one action, and say when one can't be, where Potlatch 3 says nothing. */
+  quadrilateralise(ways: Way[]): void {
+    const undo = new CompositeUndoableAction('Make objects right-angled');
+    const failed = ways.filter(w => !quadrilateralise(w, undo.push));
+    this.undo.addAction(undo);
+    if (failed.length > 0) this.onAlert("Couldn't make right-angled");
+  }
+
+  /** The selected ways. */
+  get selectedWays(): Way[] {
+    return this.state.selection.filter((e): e is Way => e instanceof Way);
+  }
+
+  /** The selected areas, and the areas of the selected nodes. */
+  get selectedAreas(): Way[] {
+    return [...new Set(this.state.selection.flatMap(e => (e instanceof Node ? e.parentWays : e instanceof Way ? [e] : [])))].filter(w => w.isArea());
   }
 
   /** Split the way at the selected node (Potlatch 3 Toolbox.doSplit). */
@@ -355,6 +396,11 @@ export abstract class ControllerState {
     return event.shiftKey ? this.redoEdit() : this.undoEdit();
   }
 
+  /** Make a way right-angled if it is an area. */
+  protected makeRightAngled(way: Way): void {
+    if (way.isArea()) this.controller.quadrilateralise([way]);
+  }
+
   /** Remove all tags from the selection as one action (Potlatch 3 ControllerState.removeTags). */
   protected removeTags(): void {
     if (this.selection.length === 0) return;
@@ -478,7 +524,7 @@ export class SelectedWay extends ControllerState {
     return this.sharedMouseEvents(event, entity) ?? this;
   }
 
-  /** "/" cycles ways, Shift+Delete deletes, N goes to the other end, V reverses, "," and "." select a node. */
+  /** "/" cycles ways, Shift+Delete deletes, N goes to the other end, Q makes right-angled, V reverses, Y simplifies, "," and "." select a node. */
   override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     switch (event.code) {
       case 'Slash': return this.cycleWays();
@@ -490,7 +536,9 @@ export class SelectedWay extends ControllerState {
     switch (event.keyCode) {
       case 78: this.otherEnd(); return this;
       case 82: if (event.shiftKey) this.repeatRelations(this.initWay); else this.repeatTags(this.initWay); return this;
+      case 81: this.makeRightAngled(this.initWay); return this;
       case 86: this.initWay.reverseNodes(this.addAction); return this;
+      case 89: this.simplify(); return this;
     }
     return this.sharedKeyboardEvents(event);
   }
@@ -502,6 +550,12 @@ export class SelectedWay extends ControllerState {
     list = [...list.slice(1), list[0]];
     const index = list[0].nodes.indexOf(this.initWay.nodes[this.initIndex]);
     return new SelectedWay(list[0], this.clicked, list, index);
+  }
+
+  /** Take out the nodes that make little difference to the way's shape. */
+  simplify(): void {
+    const c = this.controller;
+    if (!simplify(this.initWay, n => c.onScreen(n), c.simplifyTolerance, this.addAction)) c.onAlert('Too small to simplify');
   }
 
   /** Delete the selected way. */
@@ -609,7 +663,7 @@ export class SelectedWayNode extends SelectedNode {
     return this.sharedMouseEvents(event, entity) ?? this;
   }
 
-  /** "-" removes, X splits, N, O, W, "/", J, Shift+J, Delete, "," and "." as in Potlatch 3. */
+  /** "-" removes, X splits, N, O, Q, W, "/", J, Shift+J, Delete, "," and "." as in Potlatch 3. */
   override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     switch (event.code) {
       case 'Minus':
@@ -625,6 +679,7 @@ export class SelectedWayNode extends SelectedNode {
       case 78: return this.otherEnd();
       case 79: return this.replaceNode();
       case 82: if (event.shiftKey) this.repeatRelations(this.selectedNode); else this.repeatTags(this.selectedNode); return this;
+      case 81: this.makeRightAngled(this.parentWay); return this;
       case 87: return new SelectedWay(this.parentWay);
       case 74: return event.shiftKey ? this.unjoin() : this.join();
     }

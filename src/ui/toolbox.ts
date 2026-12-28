@@ -1,4 +1,4 @@
-import { DrawWay, SelectedMultiple, SelectedRelation, SelectedWay, SelectedWayNode, type EditController } from '../edit/controller';
+import { DragWayNode, DrawWay, SelectedMultiple, SelectedRelation, SelectedWay, SelectedWayNode, type EditController } from '../edit/controller';
 import { Node, Way } from '../osm/model';
 import { element } from './tagviewer';
 
@@ -9,6 +9,8 @@ const STORE = 'potlatch4.toolbox_visible';
 export class Toolbox {
   readonly element: HTMLElement;
   private onToggle: (visible: boolean) => void;
+  private right = 5;
+  private bottom = 30;
   private buttons: { button: HTMLButtonElement; update: (button: HTMLButtonElement, icon: HTMLImageElement) => boolean }[] = [];
 
   /**
@@ -40,7 +42,27 @@ export class Toolbox {
         b.title = 'Merge ways (J)';
         return controller.state instanceof SelectedMultiple && controller.state.hasAdjoiningWays();
       }));
-    this.element = element('div', 'tb-panel', bar, row);
+    const more = element('div', 'tb-row',
+      this.button('straighten.svg', () => controller.straightenSelection(), b => {
+        b.title = 'Straighten way';
+        return controller.selectedWays.some(w => !w.isArea());
+      }),
+      this.button('circle.svg', () => controller.circulariseSelection(), b => {
+        b.title = 'Make circular';
+        return controller.selectedWays.some(w => w.isArea());
+      }),
+      this.button('quadrilateralise.svg', () => controller.quadrilateraliseSelection(), b => {
+        b.title = 'Make right-angled (Q)';
+        return !(controller.state instanceof DragWayNode) && controller.selectedAreas.length > 0;
+      }));
+    more.hidden = true;
+    const expand = element('button', 'tb-expand', 'Show more');
+    expand.onclick = () => {
+      more.hidden = !more.hidden;
+      expand.textContent = more.hidden ? 'Show more' : 'Show less';
+      this.place();
+    };
+    this.element = element('div', 'tb-panel', bar, row, expand, more);
     this.element.hidden = localStorage.getItem(STORE) === 'false';
     map.append(this.element);
     this.update();
@@ -66,7 +88,14 @@ export class Toolbox {
     return button;
   }
 
-  /** Move the toolbox with its title bar. Its place is kept from the bottom right corner of the map, and inside the map when that shrinks. */
+  /** Put the toolbox at its place, from the bottom right corner of the map, but inside the map when that is too small. */
+  private place(): void {
+    const { width, height } = this.element.getBoundingClientRect();
+    this.element.style.right = `max(0px, min(${this.right}px, 100% - ${width}px))`;
+    this.element.style.bottom = `max(0px, min(${this.bottom}px, 100% - ${height}px))`;
+  }
+
+  /** Move the toolbox with its title bar. */
   private drag(down: PointerEvent, map: HTMLElement): void {
     if (down.target !== down.currentTarget) return;
     const bar = down.currentTarget as HTMLElement;
@@ -74,10 +103,9 @@ export class Toolbox {
     const area = map.getBoundingClientRect();
     bar.setPointerCapture(down.pointerId);
     bar.onpointermove = e => {
-      const right = Math.max(0, area.right - box.right - (e.clientX - down.clientX));
-      const bottom = Math.max(0, area.bottom - box.bottom - (e.clientY - down.clientY));
-      this.element.style.right = `max(0px, min(${right}px, 100% - ${box.width}px))`;
-      this.element.style.bottom = `max(0px, min(${bottom}px, 100% - ${box.height}px))`;
+      this.right = area.right - box.right - (e.clientX - down.clientX);
+      this.bottom = area.bottom - box.bottom - (e.clientY - down.clientY);
+      this.place();
     };
     bar.onpointerup = () => { bar.onpointermove = null; };
   }

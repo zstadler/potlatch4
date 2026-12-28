@@ -2232,7 +2232,7 @@ try {
     await select(['way', line], ['way', area]);
     states.push(await tools());
     check('the toolbox and the toolbar enable the buttons that have something to do, as in Potlatch 3',
-      states.join('|').replace('anti-clockwise', 'clockwise') === 'x,x,x,x|x,x,x|delete,arrow,x,x|delete,clockwise,x,x|delete,x,cut,x|delete,arrow,x,x', states.join('|'));
+      states.join('|').replace('anti-clockwise', 'clockwise') === 'x,x,x,x,x,x,x|x,x,x|delete,arrow,x,x,straighten,x,x|delete,clockwise,x,x,x,circle,quadrilateralise|delete,x,cut,x,x,x,x|delete,arrow,x,x,straighten,circle,quadrilateralise', states.join('|'));
     /** The direction arrow's angle, and that of the way on the screen. */
     const arrow = () => ev(l => {
       const { graph, view } = window.p4;
@@ -2261,7 +2261,7 @@ try {
     const joinable = await tools();
     await tool(4);
     const merged = await ev(l => window.p4.controller.state.selection.map(e => e.id).join() === String(l), line);
-    check('the scissors split a way at the selected node, and the chain merges the parts', halves[1] < 0 && joinable === 'delete,arrow,x,merge' && merged, `${halves} ${joinable}`);
+    check('the scissors split a way at the selected node, and the chain merges the parts', halves[1] < 0 && joinable === 'delete,arrow,x,merge,straighten,x,x' && merged, `${halves} ${joinable}`);
     await press('#undo');
     await press('#undo');
     await select(['node', middle]);
@@ -2273,6 +2273,75 @@ try {
     await press('#undo');
     check('Undo in the middle of dragging the node made with O brings the replaced node back', midDrag === 'DragWayNode'
       && await ev(([l, n]) => window.p4.graph.ways.get(l).nodes[1].id === n && window.p4.controller.state.selection.length === 0, [line, middle]) && (await bar()).startsWith('x,x,'), `${midDrag} ${await bar()}`);
+    const second = () => ev(() => `${document.querySelector('.tb-expand').textContent},${document.querySelectorAll('.tb-row')[1].getClientRects().length}`);
+    const expanded = [await second()];
+    await press('.tb-expand');
+    expanded.push(await second());
+    /** The selected way's nodes as places, and the status message, after which that is cleared. */
+    const shape = () => ev(() => {
+      const { controller } = window.p4;
+      const text = document.getElementById('status').textContent;
+      controller.onAlert('');
+      return [controller.state.selection[0].nodes.map(n => [n.lon, n.lat, n.latp]), text];
+    });
+    /** Select a way, press a shape's button or key, take the result, and undo it: the result, and whether undo and redo are exact. */
+    const reshape = async (way, act) => {
+      await select(['way', way]);
+      const [old] = await shape();
+      await act();
+      const [now, text] = await shape();
+      const same = async (key, was) => {
+        if (key === 'Z') await b.keyboard.down('Shift');
+        await b.keyboard.press(key);
+        await b.keyboard.up('Shift');
+        await tick();
+        await select(['way', way]);
+        return JSON.stringify((await shape())[0]) === JSON.stringify(was);
+      };
+      const exact = await same('z', old) && await same('Z', now) && await same('z', old);
+      return { old, now, text, exact };
+    };
+    const shapeTool = name => () => press(`.tb-button:has(img[src$="${name}.svg"])`);
+    const key = k => async () => {
+      await b.keyboard.press(k);
+      await tick();
+    };
+    /** How far a way's nodes are from the line through its ends, in degrees. */
+    const bend = ([p, ...rest]) => {
+      const [x, , y] = rest.at(-1).map((v, i) => v - p[i]);
+      return Math.max(...rest.map(q => Math.abs((q[0] - p[0]) * y - (q[2] - p[2]) * x) / Math.hypot(x, y)));
+    };
+    /** The cosines of an area's corners, but not of nearly straight ones. */
+    const corners = nodes => nodes.slice(1).map((q, i) => {
+      const [u, v] = [nodes[i], nodes[i + 2] ?? nodes[1]].map(r => [r[0] - q[0], r[2] - q[2]]);
+      return Math.abs(u[0] * v[0] + u[1] * v[1]) / Math.hypot(...u) / Math.hypot(...v);
+    }).filter(c => c < 0.7);
+    const building = 157293741;
+    const yard = 157293759;
+    const straight = await reshape(line, shapeTool('straighten'));
+    const round = await reshape(building, shapeTool('circle'));
+    const square = [await reshape(yard, shapeTool('quadrilateralise')), await reshape(yard, key('q'))];
+    await select(['node', await ev(w => window.p4.graph.ways.get(w).nodes[1].id, yard)]);
+    await shapeTool('quadrilateralise')();
+    await select(['way', yard]);
+    const viaNode = (await shape())[0];
+    await press('#undo');
+    check('the toolbox shows more buttons, and fewer again', expanded.join('|') === 'Show more,0|Show less,1', expanded.join('|'));
+    check('the straighten button straightens a way', straight.exact && bend(straight.old) > 1e-6 && bend(straight.now) < 1e-9, `${bend(straight.old)} ${bend(straight.now)} ${straight.exact}`);
+    check('the circle button makes an area round', round.exact && round.old.length === 5 && round.now.length > 15, `${round.old.length} ${round.now.length} ${round.exact}`);
+    check('the right-angle button and Q make the corners of an area right-angled, the button also from a node of it',
+      square.every(s => s.exact && Math.max(...corners(s.old)) > 0.01 && Math.max(...corners(s.now)) < 1e-3 && JSON.stringify(s.now) === JSON.stringify(viaNode)), JSON.stringify(square.map(s => [corners(s.old), corners(s.now), s.exact])));
+    const park = await reshape(159155844, key('q'));
+    check('Q says when an area cannot be made right-angled, and leaves it', park.text === "Couldn't make right-angled" && JSON.stringify(park.old) === JSON.stringify(park.now), park.text);
+    const winding = 4705691;
+    const coarse = await reshape(winding, key('y'));
+    await press('#options');
+    await b.focus('#simplify');
+    for (let i = 0; i < 4; i++) await b.keyboard.press('ArrowLeft');
+    await press('#options');
+    const fine = await reshape(winding, key('y'));
+    check('Y simplifies a way, less with a higher accuracy in Options', coarse.exact && fine.exact && coarse.now.length < fine.now.length && fine.now.length <= fine.old.length, [coarse.old, coarse.now, fine.now].map(n => n.length).join());
+    await press('.tb-expand');
     await select(['node', end]);
     const nodeTitle = await b.$eval('.tb-button', t => t.title);
     await select(['way', area]);
@@ -2280,7 +2349,7 @@ try {
     await select(['way', line]);
     const wayTitle = await b.$eval('.tb-button', t => t.title);
     await tool(1);
-    check('the bin deletes the selection, and its tooltip says what it deletes', await ev(l => window.p4.graph.ways.get(l).deleted, line) && await tools() === 'x,x,x,x'
+    check('the bin deletes the selection, and its tooltip says what it deletes', await ev(l => window.p4.graph.ways.get(l).deleted, line) && await tools() === 'x,x,x,x,x,x,x'
       && [nodeTitle, areaTitle, wayTitle].join() === 'Delete Node (Delete),Delete Area (Shift+Delete),Delete Way (Shift+Delete)', [nodeTitle, areaTitle, wayTitle].join());
     const asked = [];
     b.on('dialog', d => {
@@ -2320,6 +2389,10 @@ try {
       return place();
     };
     const [p0, p1] = [await place(), await drag(-300, -200)];
+    await drag(0, -3000);
+    await press('.tb-expand');
+    const grown = await place();
+    await press('.tb-expand');
     const viewBefore = await ev(() => window.p4.view.map.getCenter().toString());
     const far = [await drag(-3000, -3000), await drag(3000, 3000)];
     await drag(-600, -400);
@@ -2328,8 +2401,8 @@ try {
     const small = await place();
     await b.setViewport({ width: 1280, height: 800 });
     check('the toolbox moves with its title bar without moving the map, and stays inside the map, also when that shrinks',
-      p1[2] === p0[2] + 300 && p1[3] === p0[3] + 200 && far[0][0] === 0 && far[0][1] === 0 && far[1][2] === 0 && far[1][3] === 0 && small.every(d => d >= 0)
-      && await ev(() => window.p4.view.map.getCenter().toString()) === viewBefore, JSON.stringify([p0, p1, far, small]));
+      p1[2] === p0[2] + 300 && p1[3] === p0[3] + 200 && far[0][0] === 0 && far[0][1] === 0 && far[1][2] === 0 && far[1][3] === 0 && [...small, ...grown].every(d => d >= 0)
+      && await ev(() => window.p4.view.map.getCenter().toString()) === viewBefore, JSON.stringify([p0, p1, grown, far, small]));
     /** Whether the toolbox shows, and whether its option is ticked. */
     const shown = () => ev(() => `${document.querySelector('.tb-panel').getClientRects().length > 0},${document.getElementById('show-toolbox').checked}`);
     const visible = [await shown()];
@@ -2345,6 +2418,7 @@ try {
     await press('#options');
     await press('#show-toolbox');
     visible.push(await shown());
+    check('the simplify accuracy is remembered after a reload', await ev(() => document.getElementById('simplify').value === '1' && window.p4.controller.simplifyTolerance === 0.00001));
     check('closing the toolbox is remembered after a reload, and Options shows it again', visible.join('|') === 'true,true|false,false|false,false|true,true', visible.join('|'));
     check('closing a page with unsaved changes asks first, and one without them does not', stayed.includes('localhost') && asked.join() === 'beforeunload' && !asksWithoutChanges, `${stayed} ${asked} ${asksWithoutChanges}`);
     await ev(() => {

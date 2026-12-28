@@ -41,6 +41,9 @@ const TYPES = { n: 'node', w: 'way', r: 'relation' } as const;
 const BACKGROUND_STORE = 'potlatch4.background';
 /** Where the map data server chosen in Options is kept, as Potlatch 3 keeps api. */
 const SERVER_STORE = 'potlatch4.server';
+/** Where the simplify accuracy is kept, as Potlatch 3 keeps simplify_tolerance, in steps of this many degrees. */
+const SIMPLIFY_STORE = 'potlatch4.simplify';
+const SIMPLIFY_STEP = 0.00001;
 const params = new URLSearchParams(location.search);
 const hashParams = new URLSearchParams(location.hash.slice(1));
 /** iD and openstreetmap.org keep the view in the address as #map=zoom/lat/lon. */
@@ -390,6 +393,13 @@ const toolboxBox = document.getElementById('show-toolbox') as HTMLInputElement;
 const toolbox = new Toolbox(document.getElementById('map')!, controller, visible => { toolboxBox.checked = visible; });
 toolboxBox.checked = !toolbox.element.hidden;
 toolboxBox.onchange = () => toolbox.show(toolboxBox.checked);
+const simplifySlider = document.getElementById('simplify') as HTMLInputElement;
+simplifySlider.value = localStorage.getItem(SIMPLIFY_STORE) ?? '5';
+controller.simplifyTolerance = Number(simplifySlider.value) * SIMPLIFY_STEP;
+simplifySlider.oninput = () => {
+  localStorage.setItem(SIMPLIFY_STORE, simplifySlider.value);
+  controller.simplifyTolerance = Number(simplifySlider.value) * SIMPLIFY_STEP;
+};
 controller.onSelectionChange = sel => {
   toolbox.update();
   tagViewer.setEntity(sel);
