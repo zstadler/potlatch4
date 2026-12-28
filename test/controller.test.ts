@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DragSelection, DrawWay, EditController, SelectedMultiple, SelectedWay, type EditorMap } from '../src/edit/controller';
+import { DragSelection, DrawWay, EditController, SelectedMultiple, SelectedWay, SelectedWayNode, type EditorMap } from '../src/edit/controller';
 import { UndoStack } from '../src/osm/actions';
 import { Entity, Graph, type Node, type Way } from '../src/osm/model';
 import type { Renderer } from '../src/render/renderer';
@@ -273,6 +273,83 @@ describe('Toolbox commands (Potlatch 3 Toolbox)', () => {
     expect((c.state as SelectedMultiple).hasAdjoiningWays()).toBe(true);
     c.mergeWays();
     expect([w.nodes.length, other.deleted, c.state.selection]).toEqual([3, true, [w]]);
+  });
+
+  it('straightens all selected ways that are not too bendy as one action, and says when one is', () => {
+    const { c, undo, way, alerts, listen } = setup();
+    listen();
+    const bendy = way([[0, 0], [50, 90], [100, 0]]);
+    const a = way([[0, 200], [50, 210], [100, 200]]);
+    const b = way([[0, 300], [50, 310], [100, 300]], { highway: 'path' });
+    c.select([bendy, a, b]);
+    c.straightenSelection();
+    expect([bendy, a, b].map(w => w.nodes.length)).toEqual([3, 2, 2]);
+    expect(alerts).toEqual(['Too bendy to straighten']);
+    c.undoEdit();
+    expect([[a, b].map(w => w.nodes.length), undo.canUndo()]).toEqual([[3, 3], false]);
+    c.select([a]);
+    c.straightenSelection();
+    expect([a.nodes.length, alerts.length]).toEqual([2, 1]);
+  });
+
+  it('makes the selected areas round, and those of selected nodes right-angled, as one action', () => {
+    const { c, undo, way, alerts, listen } = setup();
+    listen();
+    const area = (x: number) => {
+      const corner = way([[x, 0], [x + 1, 1]]).nodes[0];
+      return way([corner, [x + 100, 10], [x + 100, 100], [x, 105], corner]);
+    };
+    const [a, b] = [area(0), area(300)];
+    const line = way([[0, 300], [100, 310], [200, 300]]);
+    c.select([a, line, b]);
+    c.circulariseSelection();
+    expect([a, line, b].map(w => w.nodes.length > 10)).toEqual([true, false, true]);
+    c.undoEdit();
+    expect([undo.canUndo(), a.nodes.length]).toEqual([false, 5]);
+    c.select([a.nodes[0], a, line.nodes[1]]);
+    expect(c.selectedAreas).toEqual([a]);
+    c.quadrilateraliseSelection();
+    expect([undo.lastAction!.name, alerts]).toEqual(['Make objects right-angled', []]);
+    const [p, q, r] = a.nodes;
+    expect((p.lon - q.lon) * (r.lon - q.lon) + (p.latp - q.latp) * (r.latp - q.latp)).toBeCloseTo(0, 12);
+  });
+
+  it('makes an area right-angled with Q on it or on its node, and says when it cannot', () => {
+    const { c, undo, way, key, alerts, listen } = setup();
+    listen();
+    const start = way([[0, 0], [1, 1]]).nodes[0];
+    const area = way([start, [100, 10], [100, 100], [0, 105], start]);
+    c.select([area]);
+    key('KeyQ');
+    c.undoEdit();
+    c.setState(new SelectedWayNode(area, 1));
+    key('KeyQ');
+    expect(undo.lastAction!.name).toBe('Make objects right-angled');
+    c.undoEdit();
+    c.select([way([[0, 300], [100, 310], [200, 300]])]);
+    key('KeyQ');
+    const apex = way([[600, 0], [601, 1]]).nodes[0];
+    c.select([way([apex, [700, 173], [500, 173], apex])]);
+    key('KeyQ');
+    expect([undo.canUndo(), alerts]).toEqual([false, ["Couldn't make right-angled"]]);
+  });
+
+  it('simplifies a way with Y to the accuracy chosen, and says when an area is too small', () => {
+    const { c, way, key, alerts, listen } = setup();
+    listen();
+    const w = way([[0, 0], [50, 3], [100, 0]]);
+    c.select([w]);
+    c.simplifyTolerance = 0.00001;
+    key('KeyY');
+    expect(w.nodes.length).toBe(3);
+    c.simplifyTolerance = 0.00005;
+    key('KeyY');
+    expect(w.nodes.length).toBe(2);
+    const corner = way([[300, 0], [301, 1]]).nodes[0];
+    const shed = way([corner, [303, 0], [303, 3], [300, 3], corner]);
+    c.select([shed]);
+    key('KeyY');
+    expect([shed.nodes.length, alerts]).toEqual([5, ['Too small to simplify']]);
   });
 
   it('finds adjoining ways only among ways that are not areas and share an end', () => {

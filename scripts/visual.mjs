@@ -48,6 +48,7 @@ const SETUP = {
   'toolbox': () => {
     const { controller, graph } = window.p4;
     controller.select([graph.ways.get(4719645)]);
+    document.querySelector('.tb-expand').click();
   },
   'route-list': () => {
     const { controller, graph } = window.p4;
