@@ -1564,7 +1564,37 @@ try {
     return { scrolls: el.scrollHeight > el.clientHeight, wide: el.scrollWidth > el.clientWidth, kept: down.defaultPrevented };
   });
   check('a long list scrolls, and pressing on it, as on its scroll bar, keeps the focus and the list open', signsList.scrolls && !signsList.wide && signsList.kept && !!(await p.$('.ed-list')), JSON.stringify(signsList));
+  /** Which speed sign is marked in the open list, and whether it is in view. */
+  const markedSign = () => p.$eval('.ed-list', el => {
+    const [list, option] = [el, el.querySelector('.current')].map(e => e.getBoundingClientRect());
+    return `${[...el.children].indexOf(el.querySelector('.current'))} of ${el.children.length} ${option.top >= list.top && option.bottom <= list.bottom}`;
+  });
+  const unsetSign = await markedSign();
+  await p.keyboard.press('ArrowDown');
+  const firstSign = await markedSign();
+  await p.keyboard.press('ArrowUp');
+  const lastSign = await markedSign();
+  check('a long list opens at the selected item, as in Potlatch 3, and the arrow keys scroll it', [unsetSign, firstSign, lastSign].join() === '28 of 29 true,0 of 29 true,28 of 29 true', `${unsetSign}, ${firstSign}, ${lastSign}`);
   await p.keyboard.press('Escape');
+  /** Where the list of speed signs opens in a window of a height, with its button moved down: its top and bottom, and those of its button. */
+  const signsIn = async (height, down) => {
+    await p.setViewport({ width: 1280, height });
+    await tick();
+    const control = await edControl('Speed Limit:');
+    await control.evaluate((e, y) => { e.style.transform = `translateY(${y}px)`; }, down);
+    await control.click();
+    const at = await control.evaluate(e => [document.querySelector('.ed-list'), e].flatMap(x => [x.getBoundingClientRect().top, x.getBoundingClientRect().bottom]));
+    await p.keyboard.press('Escape');
+    await control.evaluate(e => { e.style.transform = ''; });
+    return at;
+  };
+  const roomBelow = await signsIn(800, 0);
+  const roomAbove = await signsIn(800, 200);
+  const noRoom = await signsIn(600, 0);
+  await p.setViewport({ width: 1280, height: 800 });
+  await tick();
+  check('a list opens below its button, or above it when there is no room below, as in Potlatch 3, and stays inside a short window', roomBelow[0] === roomBelow[3] && roomBelow[1] <= 800
+    && roomAbove[1] === roomAbove[2] && roomAbove[0] >= 0 && noRoom[0] === 0 && noRoom[1] <= 600, JSON.stringify({ roomBelow, roomAbove, noRoom }));
   await edChoose('Speed Limit:', '50 km/h');
   check('a speed limit sign sets the speed', (await tagsOf('way', residential)).maxspeed === '50');
   await p.evaluate(w => window.p4.graph.ways.get(w).setTag('maxspeed', '30mph', window.p4.undo.addAction), residential);
