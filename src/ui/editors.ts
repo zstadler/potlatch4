@@ -195,8 +195,8 @@ function fieldFor(input: Input): HTMLInputElement {
 }
 
 /**
- * A button showing the selected item, which opens a list of the items. The arrow keys move through the list, Enter
- * chooses and Esc or a click elsewhere closes it.
+ * A button showing the selected item, which opens a list of the items, above the button when there is no room below.
+ * The arrow keys move through the list, Enter chooses and Esc or a click elsewhere closes it.
  */
 export function dropdown(key: string, items: Item[], selected: number, listClass: string, set: (v: string | null) => void): HTMLElement {
   const button = element('button', 'ed-dropdown', element('span', 'ed-item', ...items[selected].content), element('span', 'ed-arrow', '▾'));
@@ -221,6 +221,7 @@ export function dropdown(key: string, items: Item[], selected: number, listClass
   const highlight = (i: number) => {
     current = i;
     list?.querySelectorAll('.ed-option').forEach((o, j) => o.classList.toggle('current', j === i));
+    list?.children[i].scrollIntoView({ block: 'nearest' });
   };
   const open = () => {
     list = element('div', listClass, ...items.map((item, i) => {
@@ -232,9 +233,9 @@ export function dropdown(key: string, items: Item[], selected: number, listClass
     list.onmousedown = e => e.preventDefault();
     const box = button.getBoundingClientRect();
     list.style.left = `${box.left}px`;
-    list.style.top = `${box.bottom}px`;
     list.style.minWidth = `${box.width}px`;
     (button.closest('dialog') ?? document.body).append(list);
+    list.style.top = `${box.bottom + list.offsetHeight <= window.innerHeight ? box.bottom : Math.max(0, box.top - list.offsetHeight)}px`;
     highlight(selected);
     document.addEventListener('mousedown', outside, true);
   };
