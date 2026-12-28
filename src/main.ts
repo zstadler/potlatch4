@@ -11,7 +11,9 @@ import { Uploader } from './osm/save';
 import { loadMapFeatures } from './presets/mapfeatures';
 import { Renderer } from './render/renderer';
 import { AFAR_STORE, SaveManager } from './ui/savedialog';
+import { SaveReminder } from './ui/savereminder';
 import { TagViewer } from './ui/tagviewer';
+import { Toolbox } from './ui/toolbox';
 
 /** Stylesheets from Potlatch 3's stylesheets.xml that style the main data layer. */
 const STYLESHEETS = [
@@ -83,6 +85,8 @@ let styleError = '';
 let featuresError = '';
 let loadError = '';
 let lastStatus = '';
+/** Whether the buttons will be updated once the current edit is done. */
+let buttonsStale = false;
 /** Relations downloaded whole, so that they are not fetched again. */
 const completed = new Set<number>();
 
@@ -109,6 +113,7 @@ function unsupported(): string | null {
 function status(text: string): void {
   lastStatus = text;
   statusEl.textContent = [styleError, featuresError, loadError, text].filter(Boolean).join(' | ');
+  statusEl.title = statusEl.textContent;
 }
 
 /** Show whether the user must zoom in to download, or downloads are pending, as Potlatch 3 does. */
@@ -328,6 +333,7 @@ serverSelect.onchange = () => {
     return;
   }
   localStorage.setItem(SERVER_STORE, serverSelect.value);
+  window.removeEventListener('beforeunload', askToStay);
   location.reload();
 };
 const serverBadge = document.getElementById('server-badge')!;
@@ -380,7 +386,12 @@ loadMapFeatures('map_features.xml', fetchText).then(mapFeatures => tagViewer.set
   featuresError = `Map features failed to load: ${(e as Error).message}`;
   status(lastStatus);
 });
+const toolboxBox = document.getElementById('show-toolbox') as HTMLInputElement;
+const toolbox = new Toolbox(document.getElementById('map')!, controller, visible => { toolboxBox.checked = visible; });
+toolboxBox.checked = !toolbox.element.hidden;
+toolboxBox.onchange = () => toolbox.show(toolboxBox.checked);
 controller.onSelectionChange = sel => {
+  toolbox.update();
   tagViewer.setEntity(sel);
   updateHash();
 };
@@ -402,7 +413,16 @@ const saveManager = new SaveManager({
   },
   revert: async entity => graph.revertJSON(entity, await fetchEntity(entity.type, entity.id, server.api))
 });
-document.getElementById('save')!.onclick = () => saveManager.save();
+const saveButton = document.getElementById('save') as HTMLButtonElement;
+const undoButton = document.getElementById('undo') as HTMLButtonElement;
+const redoButton = document.getElementById('redo') as HTMLButtonElement;
+const saveReminder = new SaveReminder(minutes => {
+  saveButton.textContent = minutes < 5 ? 'Save' : `Save (${minutes}m)`;
+}, minutes => status(`${minutes}m since last save - please save regularly`));
+saveButton.onclick = () => saveManager.save();
+undoButton.onclick = () => controller.undoEdit();
+redoButton.onclick = () => controller.redoEdit();
+window.addEventListener('beforeunload', askToStay);
 controller.sourceTag = () => (background.id === 'none' ? null : Object.keys(INDEX_IDS).find(k => INDEX_IDS[k] === background.id) ?? background.id);
 document.getElementById('divider')!.onpointerdown = e => {
   const divider = e.currentTarget as HTMLElement;
@@ -420,7 +440,10 @@ undo.onChange = () => {
     if (controller.state.selection.some(e => e.deleted)) controller.setState(new NoSelection());
   });
   setTimeout(() => tagViewer.refresh());
+  if (!buttonsStale) setTimeout(updateButtons);
+  buttonsStale = true;
 };
+updateButtons();
 document.addEventListener('keydown', e => {
   if (document.querySelector('dialog[open]')) return;
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
@@ -486,6 +509,24 @@ const ready = (async () => {
   }
 })();
 
+/** Have the browser ask before the page is left with unsaved changes. */
+function askToStay(e: BeforeUnloadEvent): void {
+  if (uploader.hasChanges()) e.preventDefault();
+}
+
+/** Enable the toolbar's and the toolbox's buttons that have something to do, and name the actions to undo and redo. */
+function updateButtons(): void {
+  buttonsStale = false;
+  const unsaved = uploader.hasChanges();
+  saveButton.disabled = !unsaved;
+  saveReminder.update(unsaved);
+  undoButton.disabled = !undo.canUndo();
+  undoButton.title = undo.lastAction ? `Undo ${undo.lastAction.name} (Z)` : 'Undo last action (Z)';
+  redoButton.disabled = !undo.canRedo();
+  redoButton.title = undo.nextRedo ? `Redo ${undo.nextRedo.name} (Shift+Z)` : 'Redo last action (Shift+Z)';
+  toolbox.update();
+}
+
 /** Zoom to objects with a 20 px margin, as iD does. */
 function fitTo(entities: Entity[]): void {
   const nodes = entities.flatMap(entityNodes);
@@ -512,7 +553,7 @@ window.addEventListener('hashchange', async () => {
 
 /** Test hook: resolves when the stylesheet and data are loaded and the map is idle. */
 (window as unknown as { p4: unknown }).p4 = {
-  view, graph, renderer, undo, controller, tagViewer, uploader, saveManager,
+  view, graph, renderer, undo, controller, tagViewer, uploader, saveManager, toolbox,
   ready: () => ready.then(() => new Promise<void>(resolve => {
     const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && view.drawn ? resolve() : setTimeout(check, 100));
     check();

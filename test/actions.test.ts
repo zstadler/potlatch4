@@ -776,6 +776,59 @@ describe('Turn restriction members (Potlatch 3 TurnRestrictionIcon.setMember)', 
   });
 });
 
+describe('The names of actions, shown by the Undo and Redo buttons', () => {
+  it('say what was done, and to what', () => {
+    const { g, undo } = { g: small(), undo: new UndoStack() };
+    const names: string[] = [];
+    const add: Perform = action => {
+      undo.addAction(action);
+      names.push(undo.lastAction!.name);
+    };
+    const [n1, n2, w, r] = [g.nodes.get(1)!, g.nodes.get(2)!, g.ways.get(10)!, g.relations.get(20)!];
+    n1.setLatLon(0.001, 0.0005, add);
+    w.setTag('surface', 'gravel', add);
+    w.setTag('highway', null, add);
+    w.reverseNodes(add);
+    w.appendNode(g.nodes.get(4)!, add);
+    w.removeNode(n2, add);
+    w.removeNodeByIndex(0, add);
+    add(new ReplaceNodeWithNewAction(n1, p => g.createNode({}, 0, 0, p)));
+    r.removeMember(w, add);
+    r.appendMember({ type: 'way', ref: 11, role: '' }, add);
+    r.removeMemberByIndex(0, add);
+    g.createNode({}, 0, 0, add);
+    g.nodes.get(5)!.remove(add);
+    w.remove(add);
+    r.remove(add);
+    expect(names).toEqual(['Move node 1', 'Set tag surface=gravel', 'Remove tag highway', 'Reverse way 10', 'Add node 4 to way 10', 'Remove node 2 from way 10', 'Remove node 3 from way 10',
+      'Replace node 1', 'Remove way 10 from relation 20', 'Add way 11 to relation 20', 'Remove member from relation 20', 'Create node', 'Delete node 5', 'Delete way 10', 'Delete relation 20']);
+  });
+});
+
+describe('The direction of a way (Potlatch 3 Way.angle and Way.clockwise)', () => {
+  /** A way through lat/lon points; the first node is used again when the last point is the first. */
+  const way = (...points: [number, number][]) => {
+    const g = new Graph();
+    const done: Perform = a => { a.doAction(); };
+    const nodes = points.map(([lat, lon]) => g.createNode({}, lat, lon, done));
+    if (points.length > 2 && points[0].join() === points[points.length - 1].join()) nodes[nodes.length - 1] = nodes[0];
+    return g.createWay({}, nodes, done);
+  };
+
+  it('gives the angle from the first node to the last, clockwise from north', () => {
+    const angles = [way([0, 0], [1, 0]), way([0, 0], [0, 1]), way([0, 0], [-1, 0]), way([0, 0], [0, -1]), way([0, 0], [0, 1], [1, 1], [0, 0])].map(w => Math.round(w.angle));
+    expect(angles).toEqual([0, 90, 180, -90, 0]);
+  });
+
+  it('knows clockwise areas, at any place and with a corner that turns the other way', () => {
+    const clockwise = way([60, 30], [61, 30], [61, 31], [60, 31], [60, 30]);
+    expect([clockwise.clockwise, way([60, 30], [60, 31], [61, 31], [61, 30], [60, 30]).clockwise]).toEqual([true, false]);
+    expect(way([-1, -1], [1, -1], [0, 0], [1, 1], [-1, 1], [-1, -1]).clockwise).toBe(true);
+    clockwise.reverseNodes(a => a.doAction());
+    expect(clockwise.clockwise).toBe(false);
+  });
+});
+
 describe('Undo and redo in any balanced order change nothing', () => {
   /** Every order of `n` undos and `n` redos, for n = 1 to 3. */
   const sequences = (() => {
@@ -885,6 +938,16 @@ describe('Undo and redo in any balanced order change nothing', () => {
       g.ways.get(10)!.remove(undo.addAction);
     });
     check((g, undo) => g.relations.get(20)!.remove(undo.addAction));
+    check((g, undo) => {
+      for (const act of ['reverse', 'delete']) {
+        const several = new CompositeUndoableAction(act);
+        for (const id of [10, 11]) {
+          if (act === 'reverse') g.ways.get(id)!.reverseNodes(several.push);
+          else g.ways.get(id)!.remove(several.push);
+        }
+        undo.addAction(several);
+      }
+    });
   });
 
   it('for drawing ways from empty map and from existing nodes', () => {

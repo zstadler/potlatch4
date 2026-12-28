@@ -2197,6 +2197,175 @@ try {
   const narrowest = await dragDivider(20);
   check('dragging the divider resizes the sidebar, down to 120 pixels', widened === 500 && narrowest === 120, `${widened}, ${narrowest}`);
   await qp.close();
+  await (async () => {
+    const { p: b } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165');
+    const ev = (f, ...args) => b.evaluate(f, ...args);
+    const tick = () => new Promise(res => setTimeout(res, 100));
+    /** Click a button with the mouse. */
+    const press = async selector => {
+      await b.click(selector);
+      await tick();
+    };
+    /** Click a toolbox button, counted from the left. */
+    const tool = i => press(`.tb-button:nth-child(${i})`);
+    const select = async (...refs) => {
+      await ev(rs => window.p4.controller.select(rs.map(([t, i]) => window.p4.graph.entity(t, i))), refs);
+      await tick();
+    };
+    /** The toolbox's buttons: x for a disabled one, else its icon. */
+    const tools = () => ev(() => [...document.querySelectorAll('.tb-button')].map(t => (t.disabled ? 'x' : t.firstChild.getAttribute('src').slice(9, -4))).join());
+    /** The Save, Undo and Redo buttons: text and tooltip, or x for a disabled one. */
+    const bar = () => ev(() => ['save', 'undo', 'redo'].map(i => document.getElementById(i)).map(t => (t.disabled ? 'x' : t.id === 'save' ? t.textContent : t.title)).join());
+    const line = 4719645;
+    const [area, middle, end] = await ev(l => {
+      const { graph } = window.p4;
+      const way = graph.ways.get(l);
+      return [[...graph.ways.values()].find(w => w.isArea() && w.tags.building).id, way.nodes[1].id, way.nodes[0].id];
+    }, line);
+    const states = [await tools(), await bar()];
+    await select(['way', line]);
+    states.push(await tools());
+    await select(['way', area]);
+    states.push(await tools());
+    await select(['node', middle]);
+    states.push(await tools());
+    await select(['way', line], ['way', area]);
+    states.push(await tools());
+    check('the toolbox and the toolbar enable the buttons that have something to do, as in Potlatch 3',
+      states.join('|').replace('anti-clockwise', 'clockwise') === 'x,x,x,x|x,x,x|delete,arrow,x,x|delete,clockwise,x,x|delete,x,cut,x|delete,arrow,x,x', states.join('|'));
+    /** The direction arrow's angle, and that of the way on the screen. */
+    const arrow = () => ev(l => {
+      const { graph, view } = window.p4;
+      const { nodes } = graph.ways.get(l);
+      const [p, q] = [nodes[0], nodes.at(-1)].map(n => view.map.project([n.lon, n.lat]));
+      const drawn = Number(/rotate\((.+)deg\)/.exec(document.querySelector('.tb-button:nth-child(2) img').style.transform)[1]);
+      return [drawn, Math.atan2(q.x - p.x, p.y - q.y) * 180 / Math.PI].map(a => Math.round((a + 360) % 360));
+    }, line);
+    await select(['way', line]);
+    const before = await arrow();
+    await tool(2);
+    const after = await arrow();
+    check('the arrow button points along the way, and reverses it', before[0] === before[1] && after[0] === after[1] && Math.abs(before[0] - after[0]) === 180, JSON.stringify([before, after]));
+    const reversed = await bar();
+    await press('#undo');
+    const undone = [await bar(), (await arrow())[0]];
+    await press('#redo');
+    check('Undo and Redo name the action and do what Z and Shift+Z do, and Save can be pressed only with something to save',
+      reversed === 'Save,Undo Reverse direction of objects (Z),x' && undone[0] === 'x,x,Redo Reverse direction of objects (Shift+Z)' && undone[1] === before[0] && await bar() === reversed && (await arrow())[0] === after[0],
+      `${reversed}|${undone}`);
+    await press('#undo');
+    await select(['node', middle]);
+    await tool(3);
+    const halves = await ev(l => [l, [...window.p4.graph.ways.keys()].at(-1)], line);
+    await select(...halves.map(i => ['way', i]));
+    const joinable = await tools();
+    await tool(4);
+    const merged = await ev(l => window.p4.controller.state.selection.map(e => e.id).join() === String(l), line);
+    check('the scissors split a way at the selected node, and the chain merges the parts', halves[1] < 0 && joinable === 'delete,arrow,x,merge' && merged, `${halves} ${joinable}`);
+    await press('#undo');
+    await press('#undo');
+    await select(['node', middle]);
+    const m = await (await b.$('#map')).boundingBox();
+    await b.mouse.move(m.x + 300, m.y + 300);
+    await b.keyboard.press('o');
+    await b.mouse.move(m.x + 400, m.y + 350, { steps: 4 });
+    const midDrag = await ev(() => window.p4.controller.state.constructor.name);
+    await press('#undo');
+    check('Undo in the middle of dragging the node made with O brings the replaced node back', midDrag === 'DragWayNode'
+      && await ev(([l, n]) => window.p4.graph.ways.get(l).nodes[1].id === n && window.p4.controller.state.selection.length === 0, [line, middle]) && (await bar()).startsWith('x,x,'), `${midDrag} ${await bar()}`);
+    await select(['node', end]);
+    const nodeTitle = await b.$eval('.tb-button', t => t.title);
+    await select(['way', area]);
+    const areaTitle = await b.$eval('.tb-button', t => t.title);
+    await select(['way', line]);
+    const wayTitle = await b.$eval('.tb-button', t => t.title);
+    await tool(1);
+    check('the bin deletes the selection, and its tooltip says what it deletes', await ev(l => window.p4.graph.ways.get(l).deleted, line) && await tools() === 'x,x,x,x'
+      && [nodeTitle, areaTitle, wayTitle].join() === 'Delete Node (Delete),Delete Area (Shift+Delete),Delete Way (Shift+Delete)', [nodeTitle, areaTitle, wayTitle].join());
+    const asked = [];
+    b.on('dialog', d => {
+      asked.push(d.type());
+      d.dismiss();
+    });
+    await ev(() => { location.href = 'about:blank'; });
+    await tick();
+    const stayed = b.url();
+    await press('#undo');
+    const height = () => ev(() => window.p4.view.map.getContainer().clientHeight);
+    const heights = [];
+    for (const width of [1100, 1000, 900, 800]) {
+      await b.setViewport({ width, height: 800 });
+      for (const message of ['', 'A message '.repeat(40)]) {
+        await ev(m => window.p4.controller.onAlert(m), message);
+        await tick();
+        heights.push(await height());
+      }
+    }
+    await b.setViewport({ width: 1280, height: 800 });
+    await tick();
+    check('a long status message does not resize the map, and shows whole in its tooltip', heights.every((h, i) => h === heights[i - i % 2]) && (await b.$eval('#status', t => t.title.length)) === 400, heights.join());
+    /** The toolbox's edges as distances from the map's: left, top, right and bottom. */
+    const place = () => ev(() => {
+      const [m, t] = ['#map', '.tb-panel'].map(s => document.querySelector(s).getBoundingClientRect());
+      return [t.left - m.left, t.top - m.top, m.right - t.right, m.bottom - t.bottom].map(Math.round);
+    });
+    /** Drag the toolbox by its title bar. */
+    const drag = async (dx, dy) => {
+      const t = await (await b.$('.tb-bar')).boundingBox();
+      await b.mouse.move(t.x + 20, t.y + 5);
+      await b.mouse.down();
+      await b.mouse.move(t.x + 20 + dx, t.y + 5 + dy, { steps: 4 });
+      await b.mouse.up();
+      await b.mouse.move(t.x, t.y - 50);
+      return place();
+    };
+    const [p0, p1] = [await place(), await drag(-300, -200)];
+    const viewBefore = await ev(() => window.p4.view.map.getCenter().toString());
+    const far = [await drag(-3000, -3000), await drag(3000, 3000)];
+    await drag(-600, -400);
+    await b.setViewport({ width: 700, height: 350 });
+    await tick();
+    const small = await place();
+    await b.setViewport({ width: 1280, height: 800 });
+    check('the toolbox moves with its title bar without moving the map, and stays inside the map, also when that shrinks',
+      p1[2] === p0[2] + 300 && p1[3] === p0[3] + 200 && far[0][0] === 0 && far[0][1] === 0 && far[1][2] === 0 && far[1][3] === 0 && small.every(d => d >= 0)
+      && await ev(() => window.p4.view.map.getCenter().toString()) === viewBefore, JSON.stringify([p0, p1, far, small]));
+    /** Whether the toolbox shows, and whether its option is ticked. */
+    const shown = () => ev(() => `${document.querySelector('.tb-panel').getClientRects().length > 0},${document.getElementById('show-toolbox').checked}`);
+    const visible = [await shown()];
+    await press('.tb-close');
+    visible.push(await shown());
+    // Reloading loses the coverage of the code that runs as the page is left, so it is called here too.
+    const asksWithoutChanges = await ev(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    await keepCoverage(b);
+    await b.reload();
+    await b.waitForFunction(() => window.p4);
+    await ev(() => window.p4.ready());
+    visible.push(await shown());
+    await press('#options');
+    await press('#show-toolbox');
+    visible.push(await shown());
+    check('closing the toolbox is remembered after a reload, and Options shows it again', visible.join('|') === 'true,true|false,false|false,false|true,true', visible.join('|'));
+    check('closing a page with unsaved changes asks first, and one without them does not', stayed.includes('localhost') && asked.join() === 'beforeunload' && !asksWithoutChanges, `${stayed} ${asked} ${asksWithoutChanges}`);
+    await ev(() => {
+      const start = Date.now;
+      window.setInterval = f => { window.minute = m => { Date.now = () => start() + m * 60000; f(); }; return 1; };
+      window.clearInterval = () => {};
+      window.p4.graph.ways.get(4719645).setTag('surface', 'gravel', window.p4.undo.addAction);
+    });
+    await tick();
+    const label = async m => {
+      await ev(x => window.minute(x), m);
+      return b.$eval('#save', t => t.textContent);
+    };
+    const labels = [await label(4), await label(5), await label(20)];
+    const reminder = await b.$eval('#status', t => t.textContent);
+    await press('#undo');
+    labels.push(await b.$eval('#save', t => `${t.textContent} ${t.disabled}`));
+    check('Save shows the minutes since the first unsaved change, and after 20 the status bar asks to save', labels.join() === 'Save,Save (5m),Save (20m),Save true' && reminder === '20m since last save - please save regularly', `${labels} ${reminder}`);
+    await ev(() => localStorage.clear());
+    await b.close();
+  })();
   const { p: pp } = await open('?bg=none&zoom=16&lat=31.6121&lon=35.5649');
   const far = await pp.evaluate(() => {
     const elements = [{ type: 'node', id: 9e9, lat: 10, lon: 10, version: 1 }, { type: 'node', id: 9e9 + 1, lat: 10.001, lon: 10, version: 1 }];

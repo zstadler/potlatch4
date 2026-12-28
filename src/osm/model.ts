@@ -302,6 +302,20 @@ export class Way extends Entity {
     return this.nodes.length > 2 && this.nodes[0] === this.nodes[this.nodes.length - 1];
   }
 
+  /** Whether an area's nodes go clockwise on the map; Potlatch 3 Way.clockwise says the opposite. */
+  get clockwise(): boolean {
+    let sum = 0;
+    for (let i = 1; i < this.nodes.length; i++) sum += (this.nodes[i].lon - this.nodes[i - 1].lon) * (this.nodes[i].latp + this.nodes[i - 1].latp);
+    return sum > 0;
+  }
+
+  /** The direction from the first node to the last, in degrees clockwise from north (Potlatch 3 Way.angle). */
+  get angle(): number {
+    const first = this.nodes[0];
+    const last = this.nodes[this.nodes.length - 1];
+    return Math.atan2(last.lon - first.lon, last.latp - first.latp) * 180 / Math.PI;
+  }
+
   /** Way subject test including 'line' and 'area'. */
   override isType(subject: string): boolean {
     if (subject === 'way') return true;

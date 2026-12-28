@@ -160,6 +160,11 @@ export class UndoStack {
     return this.undoActions[this.undoActions.length - 1] ?? null;
   }
 
+  /** The action that the next redo repeats. */
+  get nextRedo(): UndoableAction | null {
+    return this.redoActions[this.redoActions.length - 1] ?? null;
+  }
+
   /** Whether there is an action to undo. */
   canUndo(): boolean {
     return this.undoActions.length > 0;
@@ -240,7 +245,7 @@ export class BeginWayAction extends CompositeUndoableAction {
 
   /** Create the action; the caller adds the node and the way, and sets `way`. */
   constructor() {
-    super('Begin Way Action');
+    super('Begin way');
   }
 }
 
@@ -256,7 +261,7 @@ export class CreateEntityAction extends UndoableEntityAction {
 
   /** Create the action; `setCreate` adds the entity to the graph. */
   constructor(entity: Entity, setCreate: (entity: Entity) => void) {
-    super(entity, 'Create');
+    super(entity, `Create ${entity.type}`);
     this.setCreate = setCreate;
   }
 
@@ -287,7 +292,7 @@ export class MoveNodeAction extends UndoableEntityAction {
 
   /** Create a move of `node` to newLat/newLon. */
   constructor(node: Node, newLat: number, newLon: number) {
-    super(node, `Move to ${newLon},${newLat}`);
+    super(node, `Move node ${node.id}`);
     this.newLat = newLat;
     this.newLon = newLon;
   }
@@ -333,7 +338,7 @@ export class SetTagAction extends UndoableEntityAction {
 
   /** Create the action; a null value deletes the tag. */
   constructor(entity: Entity, key: string, value: string | null) {
-    super(entity, `Set ${key}=${value}`);
+    super(entity, value === null ? `Remove tag ${key}` : `Set tag ${key}=${value}`);
     this.key = key;
     this.value = value === null ? null : value.substring(0, 255);
   }
@@ -422,7 +427,7 @@ export class AddNodeToWayAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(way: Way, node: Node, nodeList: Node[], index: number, autoDelete = true) {
-    super(way, `Add node ${node.id} to`);
+    super(way, `Add node ${node.id} to way ${way.id}`);
     this.node = node;
     this.nodeList = nodeList;
     this.index = index;
@@ -470,7 +475,7 @@ export class RemoveNodeFromWayAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(way: Way, node: Node, nodeList: Node[]) {
-    super(way, `Remove node ${node.id} from`);
+    super(way, `Remove node ${node.id} from way ${way.id}`);
     this.node = node;
     this.nodeList = nodeList;
   }
@@ -520,7 +525,7 @@ export class RemoveNodeByIndexAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(way: Way, nodeList: Node[], index: number) {
-    super(way, `Remove node ${nodeList[index].id} from position ${index}`);
+    super(way, `Remove node ${nodeList[index].id} from way ${way.id}`);
     this.nodeList = nodeList;
     this.index = index;
   }
@@ -561,7 +566,7 @@ export class DeleteNodeAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(node: Node, setDeleted: (deleted: boolean) => void) {
-    super(node, 'Delete');
+    super(node, `Delete node ${node.id}`);
     this.setDeleted = setDeleted;
   }
 
@@ -602,7 +607,7 @@ export class DeleteWayAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(way: Way, setDeleted: (deleted: boolean) => void, nodeList: Node[], keepNodes = false) {
-    super(way, 'Delete');
+    super(way, `Delete way ${way.id}`);
     this.setDeleted = setDeleted;
     this.nodeList = nodeList;
     this.keepNodes = keepNodes;
@@ -652,7 +657,7 @@ export class DeleteRelationAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(relation: Relation, setDeleted: (deleted: boolean) => void) {
-    super(relation, 'Delete');
+    super(relation, `Delete relation ${relation.id}`);
     this.setDeleted = setDeleted;
   }
 
@@ -690,7 +695,7 @@ export class AddMemberToRelationAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(rel: Relation, index: number, member: Member, memberList: Member[]) {
-    super(rel, `Add ${member.type} ${member.ref} at position ${index} to`);
+    super(rel, `Add ${member.type} ${member.ref} to relation ${rel.id}`);
     this.index = index;
     this.member = member;
     this.memberList = memberList;
@@ -726,7 +731,7 @@ export class RemoveEntityFromRelationAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(rel: Relation, member: Entity, memberList: Member[]) {
-    super(rel, `Remove ${member.type} ${member.id} from`);
+    super(rel, `Remove ${member.type} ${member.id} from relation ${rel.id}`);
     this.member = member;
     this.memberList = memberList;
   }
@@ -766,7 +771,7 @@ export class RemoveMemberByIndexAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(relation: Relation, members: Member[], index: number) {
-    super(relation, `Remove member at index ${index}`);
+    super(relation, `Remove member from relation ${relation.id}`);
     this.members = members;
     this.index = index;
   }
@@ -840,7 +845,7 @@ export class ReverseNodesAction extends UndoableEntityAction {
 
   /** Create the action. */
   constructor(way: Way, nodeList: Node[]) {
-    super(way, 'Reverse');
+    super(way, `Reverse way ${way.id}`);
     this.nodeList = nodeList;
   }
 
@@ -870,7 +875,7 @@ export class ReplaceNodeAction extends CompositeUndoableAction {
 
   /** Create the action. */
   constructor(node: Node, replacement: Node | null) {
-    super(`Replace node ${node.id} with ${replacement?.id}`);
+    super(`Replace node ${node.id}`);
     this.node = node;
     this.replacement = replacement;
   }
