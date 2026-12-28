@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Compare screenshots of fixed views, some with a selection or a way being drawn, and of the tag panel, with approved
+ * Compare screenshots of fixed views, some with a selection or a way being drawn, of the tag panel and of the toolbox, with approved
  * images in test/baselines, in headless Chrome with recorded OSM API data. A view fails when more than MAX_DIFF of its pixels differ; its screenshot and a
  * diff image are written to screenshots/visual/. Pass --update to approve the current output as the baselines.
  */
@@ -24,10 +24,11 @@ const VIEWS = {
   'tag-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'route-list': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'turn-restrictions': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=19&lat=31.7770563&lon=35.2158213',
-  'turn-restrictions-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
+  'turn-restrictions-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'toolbox': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
-/** Views whose screenshot is of the tag panel rather than the map. */
-const PANELS = new Set(['tag-panel', 'route-list', 'turn-restrictions-panel']);
+/** Views whose screenshot is of a panel rather than the map: the tag panel or the toolbox. */
+const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel']]);
 /** Show the first turn restriction at a junction node, run in the page. */
 const showTurn = () => {
   const { controller, graph } = window.p4;
@@ -44,6 +45,10 @@ const SETUP = {
   },
   'turn-restrictions': showTurn,
   'turn-restrictions-panel': showTurn,
+  'toolbox': () => {
+    const { controller, graph } = window.p4;
+    controller.select([graph.ways.get(4719645)]);
+  },
   'route-list': () => {
     const { controller, graph } = window.p4;
     controller.select([graph.ways.get(810509487)]);
@@ -98,7 +103,7 @@ try {
     await page.evaluate(() => document.fonts.ready);
     await new Promise(r => setTimeout(r, 300));
     // The map and overlay canvases are read directly, since a screenshot can catch the page before it is composited.
-    const shot = PANELS.has(name) ? PNG.sync.read(Buffer.from(await page.screenshot({ clip: await (await page.$('#sidebar')).boundingBox() }))) : PNG.sync.read(Buffer.from(await page.evaluate(() => {
+    const shot = PANELS.has(name) ? PNG.sync.read(Buffer.from(await page.screenshot({ clip: await (await page.$(PANELS.get(name))).boundingBox() }))) : PNG.sync.read(Buffer.from(await page.evaluate(() => {
       const { view } = window.p4;
       const out = document.createElement('canvas');
       out.width = view.canvas.width;

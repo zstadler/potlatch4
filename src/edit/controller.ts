@@ -130,6 +130,51 @@ export class EditController {
     this.setState(this.state.processMouseEvent(e, entity));
   }
 
+  /** Undo the last action, as the Z key does. */
+  undoEdit(): void {
+    this.setState(this.state.undoEdit());
+  }
+
+  /** Redo the last undone action, as Shift+Z does. */
+  redoEdit(): void {
+    this.setState(this.state.redoEdit());
+  }
+
+  /**
+   * Delete the selected objects as one action (Potlatch 3 Toolbox.doDelete). A way just begun, with one node, is
+   * undone as when drawing stops, so that undo cannot bring it back.
+   */
+  deleteSelection(): void {
+    const s = this.state;
+    if (s instanceof SelectedWayNode) {
+      this.setState(s.deleteNode());
+      return;
+    }
+    if (!(s instanceof DrawWay && s.selectedWay!.nodes.length === 1)) {
+      const undo = new CompositeUndoableAction('Delete objects');
+      for (const e of s.selection) e.remove(undo.push);
+      this.undo.addAction(undo);
+    }
+    this.setState(new NoSelection());
+  }
+
+  /** Reverse the selected ways as one action (Potlatch 3 Toolbox.doReverseDirection). */
+  reverseSelection(): void {
+    const undo = new CompositeUndoableAction('Reverse direction of objects');
+    for (const e of this.state.selection) if (e instanceof Way) e.reverseNodes(undo.push);
+    this.undo.addAction(undo);
+  }
+
+  /** Split the way at the selected node (Potlatch 3 Toolbox.doSplit). */
+  splitWay(): void {
+    this.setState((this.state as SelectedWayNode).splitWay());
+  }
+
+  /** Merge the selected ways (Potlatch 3 Toolbox.doMerge). */
+  mergeWays(): void {
+    this.setState((this.state as SelectedMultiple).mergeWays());
+  }
+
   /** Pass a key press to the current state; returns whether the state used it. */
   keyEvent(e: KeyboardEvent): boolean {
     const next = this.state.processKeyboardEvent(e);
@@ -276,10 +321,25 @@ export abstract class ControllerState {
     return this.controller.undo.addAction;
   }
 
+  /** Undo the last action. */
+  undoEdit(): ControllerState {
+    this.controller.undo.undo();
+    return this;
+  }
+
+  /** Redo the last undone action. One that brings back a way just begun continues drawing it, as before its undo. */
+  redoEdit(): ControllerState {
+    const undo = this.controller.undo;
+    undo.redo();
+    const last = undo.lastAction;
+    const way = last instanceof BeginWayAction ? last.way : last instanceof CreateEntityAction && last.entity instanceof Way ? last.entity : null;
+    if (!way || way.deleted || way.nodes.length !== 1 || (this instanceof DrawWay && this.selectedWay === way)) return this;
+    return new DrawWay(way, true, false);
+  }
+
   /**
    * Keys that work in most states (Potlatch 3 ControllerState.sharedKeyboardEvents): 0 removes the tags, B sets the
-   * source tag, Z and Shift+Z undo and redo. A redo that brings back a way just begun continues drawing it, as
-   * before its undo.
+   * source tag, Z and Shift+Z undo and redo.
    */
   protected sharedKeyboardEvents(event: KeyboardEvent): ControllerState | null {
     if (ctrl(event) || event.altKey) return null;
@@ -292,16 +352,7 @@ export abstract class ControllerState {
       return this;
     }
     if (event.keyCode !== 90) return null;
-    const undo = this.controller.undo;
-    if (!event.shiftKey) {
-      undo.undo();
-      return this;
-    }
-    undo.redo();
-    const last = undo.lastAction;
-    const way = last instanceof BeginWayAction ? last.way : last instanceof CreateEntityAction && last.entity instanceof Way ? last.entity : null;
-    if (!way || way.deleted || way.nodes.length !== 1 || (this instanceof DrawWay && this.selectedWay === way)) return this;
-    return new DrawWay(way, true, false);
+    return event.shiftKey ? this.redoEdit() : this.undoEdit();
   }
 
   /** Remove all tags from the selection as one action (Potlatch 3 ControllerState.removeTags). */
@@ -789,6 +840,19 @@ export class SelectedMultiple extends ControllerState {
     return this.sharedKeyboardEvents(event);
   }
 
+  /** Whether two of the selected ways, other than areas, share an end node (Potlatch 3 ControllerState.hasAdjoiningWays). */
+  hasAdjoiningWays(): boolean {
+    const ends = new Set<Node>();
+    for (const e of this.selection) {
+      if (!(e instanceof Way) || e.isArea()) continue;
+      const first = e.nodes[0];
+      const last = e.nodes[e.nodes.length - 1];
+      if (ends.has(first) || ends.has(last)) return true;
+      ends.add(first).add(last);
+    }
+    return false;
+  }
+
   /** Merge the selected ways that share end nodes, one merge per undo step as in Potlatch 3. */
   mergeWays(): ControllerState {
     const waylist = this.selection.filter((e): e is Way => e instanceof Way);
@@ -900,6 +964,7 @@ export class DragWayNode extends ControllerState {
         node.lat = this.originalLat;
         node.lon = this.originalLon;
         node.setLatLon(lat, lon, this.addAction);
+        this.dragstate = 'notMoved';
         return new SelectedWayNode(this.parentWay, this.draggingIndex);
       }
       if (event.shiftKey && !this.isNew) return new DrawWay(this.controller.graph.createWay({}, [this.draggingNode], this.addAction), true, false);
@@ -918,11 +983,7 @@ export class DragWayNode extends ControllerState {
 
   /** Esc puts the node back, leaving nothing to undo. */
   override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
-    if (event.code === 'Escape') {
-      this.draggingNode.lat = this.originalLat;
-      this.draggingNode.lon = this.originalLon;
-      return new SelectedWayNode(this.parentWay, this.draggingIndex);
-    }
+    if (event.code === 'Escape') return new SelectedWayNode(this.parentWay, this.draggingIndex);
     return null;
   }
 
@@ -935,8 +996,12 @@ export class DragWayNode extends ControllerState {
     this.selection = [this.draggingNode];
   }
 
-  /** Draw the dragged ways with the others again. */
+  /** Put the node back if the drag was not finished, as when a button is clicked, and draw the dragged ways with the others again. */
   override exitState(_newState: ControllerState): void {
+    if (this.dragstate === 'dragging') {
+      this.draggingNode.lat = this.originalLat;
+      this.draggingNode.lon = this.originalLon;
+    }
     this.controller.endDrag();
   }
 

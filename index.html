@@ -10,12 +10,14 @@
 <body>
   <div id="toolbar">
     <span class="title">Potlatch 4</span>
+    <button id="save" title="Save your changes (S)" disabled>Save</button>
+    <button id="undo" disabled>Undo</button>
+    <button id="redo" disabled>Redo</button>
     <label>Background <select id="background"></select></label>
     <label>Style <select id="stylesheet"></select></label>
     <label><input type="checkbox" id="dim"> Dim</label>
     <button id="fullscreen" title="Full screen">Full screen</button>
     <button id="options">Options</button>
-    <button id="save" title="Save your changes (S)">Save</button>
     <span id="server-badge" hidden></span>
     <span id="status"></span>
   </div>
@@ -25,6 +27,7 @@
     <div id="map"></div>
   </div>
   <div id="options-panel" hidden>
+    <p><label class="check"><input type="checkbox" id="show-toolbox"> Show toolbox</label></p>
     <label>Map data server <select id="server"></select></label>
     <p><button id="logout">Log out</button> <button id="forget-answers">Forget remembered answers</button></p>
     <label>Mapbox API key <input id="mapbox-key" type="text" autocomplete="off" spellcheck="false"></label>

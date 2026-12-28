@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DragSelection, DrawWay, EditController, SelectedWay, type EditorMap } from '../src/edit/controller';
+import { DragSelection, DrawWay, EditController, SelectedMultiple, SelectedWay, type EditorMap } from '../src/edit/controller';
 import { UndoStack } from '../src/osm/actions';
 import { Entity, Graph, type Node, type Way } from '../src/osm/model';
 import type { Renderer } from '../src/render/renderer';
@@ -210,6 +210,87 @@ describe('A selected way or way node (Potlatch 3 SelectedWay and SelectedWayNode
   });
 });
 
+describe('Toolbox commands (Potlatch 3 Toolbox)', () => {
+  it('deletes a POI, a way with a node of it, and a way node, each as one action, and undoes them', () => {
+    const { c, undo, way, node, state } = setup();
+    const w = way([[0, 0], [100, 0], [100, 100]], { highway: 'path' });
+    const before = ids(w);
+    const poi = node(50, 50, { amenity: 'bench' });
+    c.select([poi]);
+    c.deleteSelection();
+    expect([poi.deleted, state()]).toEqual([true, 'NoSelection']);
+    c.select([w, w.nodes[1]]);
+    c.deleteSelection();
+    expect([w.deleted, state()]).toEqual([true, 'NoSelection']);
+    c.undoEdit();
+    expect([w.deleted, ids(w)]).toEqual([false, before]);
+    c.select([w.nodes[1]]);
+    c.deleteSelection();
+    expect([ids(w), state(), c.state.selection]).toEqual([[before[0], before[2]], 'SelectedWay', [w]]);
+    c.undoEdit();
+    c.undoEdit();
+    expect([ids(w), poi.deleted, undo.canUndo()]).toEqual([before, false, false]);
+  });
+
+  it('deletes a way being drawn; one just begun leaves nothing to undo or redo', () => {
+    const { c, undo, graph, mouse, node, state } = setup();
+    const n = node(10, 10);
+    c.setState(new SelectedWay(graph.createWay({}, [n, node(20, 20)], a => a.doAction())));
+    mouse('down', 10, 10, n, { shiftKey: true });
+    const drawn = c.state.selection[0] as Way;
+    c.deleteSelection();
+    expect([state(), drawn.deleted, n.deleted, undo.canUndo(), undo.canRedo()]).toEqual(['NoSelection', true, false, false, false]);
+    c.select([n.parentWays[0]]);
+    mouse('down', 10, 10, n, { shiftKey: true });
+    mouse('up', 300, 300);
+    const second = c.state.selection[0] as Way;
+    c.deleteSelection();
+    expect([state(), second.deleted]).toEqual(['NoSelection', true]);
+    c.undoEdit();
+    expect([second.deleted, second.nodes.length]).toEqual([false, 2]);
+  });
+
+  it('reverses all selected ways as one action, and leaves other objects', () => {
+    const { c, undo, way, node } = setup();
+    const a = way([[0, 0], [100, 0]]);
+    const b = way([[0, 50], [100, 50]]);
+    const [ia, ib] = [ids(a), ids(b)];
+    c.select([a, node(5, 5), b]);
+    c.reverseSelection();
+    expect([ids(a), ids(b), undo.lastAction!.name]).toEqual([[...ia].reverse(), [...ib].reverse(), 'Reverse direction of objects']);
+    c.undoEdit();
+    expect([ids(a), ids(b), undo.nextRedo!.name]).toEqual([ia, ib, 'Reverse direction of objects']);
+  });
+
+  it('splits and merges', () => {
+    const { graph, c, way } = setup();
+    const w = way([[0, 0], [100, 0], [200, 0]]);
+    c.select([w.nodes[1]]);
+    c.splitWay();
+    const other = [...graph.ways.values()].find(x => x !== w)!;
+    expect([w.nodes.length, other.nodes.length]).toEqual([2, 2]);
+    c.select([w, other]);
+    expect((c.state as SelectedMultiple).hasAdjoiningWays()).toBe(true);
+    c.mergeWays();
+    expect([w.nodes.length, other.deleted, c.state.selection]).toEqual([3, true, [w]]);
+  });
+
+  it('finds adjoining ways only among ways that are not areas and share an end', () => {
+    const { c, way, node } = setup();
+    const line = way([[0, 0], [100, 0]]);
+    const [a, b] = [node(200, 0), node(300, 0)];
+    const area = way([line.nodes[1], a, b, line.nodes[1]]);
+    const apart = way([[0, 50], [100, 50]]);
+    const middle = way([[50, -50], line.nodes[0], [50, 50]]);
+    const joins = way([[150, 150], line.nodes[1]]);
+    const adjoining = (...sel: Entity[]) => {
+      c.select(sel);
+      return (c.state as SelectedMultiple).hasAdjoiningWays();
+    };
+    expect([adjoining(line, area), adjoining(line, apart), adjoining(line, middle), adjoining(line, a), adjoining(line, joins)]).toEqual([false, false, false, false, true]);
+  });
+});
+
 describe('Merging selected ways (Potlatch 3 SelectedMultiple)', () => {
   /** Merge two ways with tags, the second in a relation or not; returns the message. */
   const message = (a: Record<string, string>, b: Record<string, string>, relation: boolean) => {
@@ -292,6 +373,43 @@ describe('Dragging (Potlatch 3 DragWayNode and DragSelection)', () => {
     expect([Math.round(w.nodes[0].lon / PIXEL), r.modified]).toEqual([10, true]);
     undo.undo();
     expect(w.nodes[0].lon).toBe(0);
+  });
+});
+
+describe('Leaving an unfinished drag', () => {
+  /** Replace a way's middle node with O, and move the mouse with the new node. */
+  const dragging = () => {
+    const s = setup();
+    const w = s.way([[0, 0], [100, 0], [200, 0]]);
+    s.c.select([w.nodes[1]]);
+    s.mouse('move', 100, 10);
+    s.key('KeyO');
+    const n = w.nodes[1];
+    s.mouse('move', 150, 150);
+    expect([s.state(), Math.round(n.lon / PIXEL)]).toEqual(['DragWayNode', 150]);
+    return { ...s, w, n, place: () => [n.lon, -n.lat].map(d => Math.round(d / PIXEL)) };
+  };
+
+  it('puts the node back when something else is selected', () => {
+    const { c, place } = dragging();
+    c.select([]);
+    expect(place()).toEqual([100, 10]);
+  });
+
+  it('puts the node back when it is deleted, and undo restores it there', () => {
+    const { c, w, n, place, state } = dragging();
+    c.deleteSelection();
+    expect([n.deleted, w.nodes.length, state()]).toEqual([true, 2, 'NoSelection']);
+    c.undoEdit();
+    expect([n.deleted, w.nodes.length, place()]).toEqual([false, 3, [100, 10]]);
+  });
+
+  it('keeps the node where the mouse is released', () => {
+    const { c, mouse, place, state } = dragging();
+    mouse('up', 150, 150);
+    expect([place(), state()]).toEqual([[150, 150], 'SelectedWayNode']);
+    c.undoEdit();
+    expect(place()).toEqual([100, 10]);
   });
 });
 
