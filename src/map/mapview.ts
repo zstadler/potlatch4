@@ -22,8 +22,8 @@ const CLICK_TOLERANCE = 3;
 export class MapView {
   map: MapLibreMap;
   renderer: Renderer;
-  /** Mouse events for editing: presses and releases on the map, and moves while pressed or over the map. */
-  onMouse!: (event: MapMouseEvent, entity: Entity | null) => void;
+  /** Mouse events for editing: presses and releases on the map, and moves while pressed or over the map. Returns whether the mouse now draws. */
+  onMouse!: (event: MapMouseEvent, entity: Entity | null) => boolean;
   /** Draws on the layer above the data, such as the line being drawn. */
   drawDrag!: (ctx: CanvasRenderingContext2D) => void;
   private canvas: HTMLCanvasElement;
@@ -103,9 +103,10 @@ export class MapView {
       if (e.button !== 0) return;
       const p = this.point(e);
       const hit = this.renderer.hitTest(p.x, p.y);
-      this.press = { ...p, onMap: !hit, moved: false };
-      if (hit) this.map.dragPan.disable();
-      this.mouse('down', e, hit);
+      const draws = this.mouse('down', e, hit);
+      this.press = { ...p, onMap: !hit && !draws, moved: false };
+      if (!this.press.onMap) this.map.dragPan.disable();
+      if (draws) this.map.boxZoom.disable();
     }, true);
     window.addEventListener('mousemove', e => {
       if (this.press && (e.buttons & 1) === 0) {
@@ -131,6 +132,7 @@ export class MapView {
     const press = this.press!;
     this.press = null;
     this.map.dragPan.enable();
+    this.map.boxZoom.enable();
     if (press.onMap && press.moved) return;
     const p = this.point(e);
     this.mouse('up', e, this.renderer.hitTest(p.x, p.y));
@@ -151,11 +153,11 @@ export class MapView {
     return { lat: ll.lat, lon: ll.lng };
   }
 
-  /** Pass a mouse event on to editing, with its lat/lon. */
-  private mouse(type: MapMouseEvent['type'], e: MouseEvent, entity: Entity | null): void {
+  /** Pass a mouse event on to editing, with its lat/lon. Returns whether the mouse now draws. */
+  private mouse(type: MapMouseEvent['type'], e: MouseEvent, entity: Entity | null): boolean {
     const { x, y } = this.point(e);
     const ll = this.map.unproject([x, y]);
-    this.onMouse({ type, x, y, lat: ll.lat, lon: ll.lng, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey, altKey: e.altKey }, entity);
+    return this.onMouse({ type, x, y, lat: ll.lat, lon: ll.lng, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey, altKey: e.altKey }, entity);
   }
 
   /** Current Potlatch zoom (integer, as used by MapCSS). */

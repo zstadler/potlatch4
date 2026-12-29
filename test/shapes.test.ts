@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { circularise, quadrilateralise, simplify, straighten } from '../src/edit/shapes';
+import { circularise, distanceFromWay, parallel, quadrilateralise, simplify, straighten } from '../src/edit/shapes';
 import { UndoStack, type Perform } from '../src/osm/actions';
 import { Graph, type Node, type Way } from '../src/osm/model';
 
@@ -150,6 +150,38 @@ describe('Make right-angled (Potlatch 3 Quadrilateralise)', () => {
       const [right, straight] = offRight(w);
       expect([id, right < 0.05, straight < 2]).toEqual([id, true, true]);
     }
+  });
+});
+
+describe('Parallel way (Potlatch 3 Parallelise)', () => {
+  /** The places of a way parallel to `w`, in units, at an offset in units. */
+  const at = (w: Way, offset: number) => parallel(w)(offset * UNIT).map(p => place(p as Node));
+
+  it('puts the ends beside the ends of a way, and the corners where the parallel lines cross', () => {
+    const { way } = setup();
+    const w = way([[0, 0], [100, 0], [100, 100], [100, 200]]);
+    expect(at(w, 10)).toEqual([[0, 10], [90, 10], [90, 100], [90, 200]]);
+    expect(at(w, -10)).toEqual([[0, -10], [110, -10], [110, 100], [110, 200]]);
+    expect(at(w, 0)).toEqual(w.nodes.map(n => place(n)));
+  });
+
+  it('makes an area larger or smaller all round, without its closing node', () => {
+    const { way } = setup();
+    const w = way([[0, 0], [100, 0], [100, 100], [0, 100]], true);
+    expect(at(w, 10)).toEqual([[10, 10], [90, 10], [90, 90], [10, 90]]);
+    expect(at(w, -10)).toEqual([[-10, -10], [110, -10], [110, 110], [-10, 110]]);
+  });
+
+  it('measures the distance to the nearest line, node or corner, negative on the right', () => {
+    const { node, way } = setup();
+    const w = way([[0, 0], [100, 0], [100, 100]]);
+    const sharp = way([[0, 0], [100, 0], [0, 50]]);
+    const distance = (x: number, y: number, of = w) => {
+      const n = node(x, y);
+      return Math.round(distanceFromWay(of, n.lon, n.latp) / UNIT * 10) / 10;
+    };
+    expect([distance(50, 10), distance(50, -10), distance(90, 50), distance(120, 50), distance(-30, 40), distance(103, -4)]).toEqual([10, -10, 10, -20, 50, -5]);
+    expect([distance(150, 10, sharp), distance(150, -10, sharp)]).toEqual([-51, -51]);
   });
 });
 

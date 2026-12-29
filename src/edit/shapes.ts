@@ -28,7 +28,7 @@ const direction = (a: Point, b: Point): Point => {
   return { x: (a.x - b.x) / length, y: (a.y - b.y) / length };
 };
 /** Latitude from Mercator projection (Potlatch 3 Node.latp2lat). */
-const latp2lat = (latp: number) => 180 / Math.PI * (2 * Math.atan(Math.exp(latp * Math.PI / 180)) - Math.PI / 2);
+export const latp2lat = (latp: number) => 180 / Math.PI * (2 * Math.atan(Math.exp(latp * Math.PI / 180)) - Math.PI / 2);
 
 /** Move a node, unless it is there already. */
 function move(node: Node, to: Point, performAction: Perform): void {
@@ -189,6 +189,58 @@ export function simplify(way: Way, onScreen: (node: Node) => boolean, tolerance:
   for (const n of spare) n.remove(action.push);
   performAction(action);
   return true;
+}
+
+/**
+ * A function that gives the places of the nodes of a way parallel to `way`, at an offset to its left in degrees; the
+ * closing node of an area is left out (Potlatch 3 Parallelise).
+ */
+export function parallel(way: Way): (offset: number) => { lat: number; lon: number }[] {
+  const points = way.nodes.map(at);
+  const area = way.isArea();
+  if (area) points.pop();
+  const n = points.length;
+  /** The direction to the left of the line from the point at `i` to the next one. */
+  const left = points.map((p, i) => {
+    const d = direction(points[(i + 1) % n], p);
+    return { x: -d.y, y: d.x };
+  });
+  /** How far each node goes when the offset is 1: to where the lines before and after it, moved to the left, cross. */
+  const moves = points.map((b, i) => {
+    if (!area && i === 0) return left[0];
+    const before = left[(i + n - 1) % n];
+    if (!area && i === n - 1) return before;
+    const a = points[(i + n - 1) % n];
+    const c = points[(i + 1) % n];
+    const turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    const along = turn === 0 ? 0 : ((left[i].x - before.x) * (c.y - b.y) - (left[i].y - before.y) * (c.x - b.x)) / turn;
+    return { x: before.x + along * (b.x - a.x), y: before.y + along * (b.y - a.y) };
+  });
+  return offset => points.map((p, i) => ({ lat: latp2lat(p.y + offset * moves[i].y), lon: p.x + offset * moves[i].x }));
+}
+
+/**
+ * The distance of a place from a way in degrees, negative to the right of it. Potlatch 3 measures too far when the
+ * place is not near the way, so that its parallel way is not at the mouse (Potlatch 3 Way.distanceFromWay).
+ */
+export function distanceFromWay(way: Way, lon: number, latp: number): number {
+  let nearest = Infinity;
+  let aside = 0;
+  for (let i = 1; i < way.nodes.length; i++) {
+    const a = at(way.nodes[i - 1]);
+    const d = direction(at(way.nodes[i]), a);
+    const length = Math.hypot(way.nodes[i].lon - a.x, way.nodes[i].latp - a.y);
+    const along = (lon - a.x) * d.x + (latp - a.y) * d.y;
+    const side = d.x * (latp - a.y) - d.y * (lon - a.x);
+    const distance = Math.hypot(side, along - Math.max(0, Math.min(length, along)));
+    // Nearest to the corner between two lines, the line that the place is further aside of tells its side of the way.
+    const same = Math.abs(distance - nearest) < 1e-12;
+    if (same ? Math.abs(side) > Math.abs(aside) : distance < nearest) {
+      nearest = distance;
+      aside = side;
+    }
+  }
+  return aside < 0 ? -nearest : nearest;
 }
 
 /** The distance of `p` from the line through `a` and `b`, or from `a` when they are at the same place. */
