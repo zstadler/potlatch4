@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { circularise, distanceFromWay, parallel, quadrilateralise, simplify, straighten } from '../src/edit/shapes';
+import { circularise, distanceFromWay, intersects, parallel, quadrilateralise, simplify, straighten } from '../src/edit/shapes';
 import { UndoStack, type Perform } from '../src/osm/actions';
 import { Graph, type Node, type Way } from '../src/osm/model';
 
@@ -182,6 +182,16 @@ describe('Parallel way (Potlatch 3 Parallelise)', () => {
     };
     expect([distance(50, 10), distance(50, -10), distance(90, 50), distance(120, 50), distance(-30, 40), distance(103, -4)]).toEqual([10, -10, 10, -20, 50, -5]);
     expect([distance(150, 10, sharp), distance(150, -10, sharp)]).toEqual([-51, -51]);
+  });
+});
+
+describe('Whether a way is in a box (Potlatch 3 Way.intersects)', () => {
+  it('finds nodes in it and lines through it, also straight up and across, but not an area around it', () => {
+    const { node, way } = setup();
+    const [low, high] = [node(0, 0), node(100, 100)];
+    const inBox = (points: [number, number][], closed = false) => intersects(way(points, closed), low.lon, low.latp, high.lon, high.latp);
+    expect([inBox([[50, 50], [200, 50]]), inBox([[-50, 50], [150, 60]]), inBox([[50, -50], [50, 150]]), inBox([[-50, 50], [150, 50]]), inBox([[-10, 50], [50, 110]]), inBox([[50, 50]])]).toEqual([true, true, true, true, true, true]);
+    expect([inBox([[-50, 90], [50, 190]]), inBox([[-50, -50], [-50, 150]]), inBox([[-50, 150], [150, 150]]), inBox([[110, 50], [200, 50]]), inBox([[-100, 50], [-10, 50]]), inBox([[-10, -10], [110, -10], [110, 110], [-10, 110]], true)]).toEqual([false, false, false, false, false, false]);
   });
 });
 

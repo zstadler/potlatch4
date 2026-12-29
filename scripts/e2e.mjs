@@ -2436,6 +2436,77 @@ try {
     await tick();
     check('Shift+drag still zooms to a box with nothing selected', box && (await drawn()).view === view0, `${box}`);
     await key('z')();
+    /** The state and the selected objects. */
+    const chosen = () => ev(() => [window.p4.controller.state.constructor.name, window.p4.controller.state.selection.map(e => `${e.type}/${e.id}`).sort()]);
+    const drawBox = async (from, to, escape = false) => {
+      await b.keyboard.down('Control');
+      await b.mouse.move(...from);
+      await b.mouse.down();
+      await b.mouse.move(...to, { steps: 5 });
+      await tick();
+      const during = [await chosen(), (await drawn()).view];
+      if (escape) await b.keyboard.press('Escape');
+      await b.mouse.up();
+      await b.keyboard.up('Control');
+      await tick();
+      return during;
+    };
+    await ev(() => window.p4.controller.select([]));
+    const spots = await ev(() => {
+      const { view } = window.p4;
+      const r = document.getElementById('map').getBoundingClientRect();
+      for (let y = 100; y < 300; y += 7) for (let x = 100; x < 300; x += 7) if (!view.renderer.hitTest(x, y)) return [[r.left + x, r.top + y], [r.left + x + 250, r.top + y + 200]];
+      return null;
+    });
+    const boxing = await drawBox(...spots);
+    const boxed = await chosen();
+    const inBox = await ev(([[x, y], [x2, y2]]) => {
+      const { graph, view } = window.p4;
+      const r = document.getElementById('map').getBoundingClientRect();
+      const within = n => {
+        const p = view.map.project([n.lon, n.lat]);
+        return p.x > x - r.left && p.x < x2 - r.left && p.y > y - r.top && p.y < y2 - r.top;
+      };
+      return [...[...graph.ways.values()].filter(w => w.nodes.some(within)), ...[...graph.nodes.values()].filter(n => !n.deleted && n.parentWays.length === 0 && within(n))].map(e => `${e.type}/${e.id}`);
+    }, spots);
+    await drawBox(...spots);
+    const unboxed = await chosen();
+    await drawBox(...spots, true);
+    const noBox = await chosen();
+    check('Ctrl+drag selects everything in a box without moving the map, and the same box again selects nothing',
+      boxing[0][0] === 'SelectArea' && boxing[1] === view0 && boxed[0] === 'SelectedMultiple' && inBox.length > 10 && inBox.every(e => boxed[1].includes(e)) && unboxed[0] === 'NoSelection' && (await drawn()).ways.length === 0, JSON.stringify([boxing, boxed[1].length, inBox.length, unboxed]));
+    check('Esc drops the box', noBox[0] === 'NoSelection', JSON.stringify(noBox));
+    const [around, hole] = await ev(() => {
+      const { graph, view } = window.p4;
+      let id = 8e9;
+      const ring = (x, y, r, tags) => {
+        const nodes = [[-r, -r], [r, -r], [r, r], [-r, r]].map(([dx, dy]) => {
+          const { lat, lng } = view.map.unproject([x + dx, y + dy]);
+          return { type: 'node', id: ++id, version: 1, lat, lon: lng };
+        });
+        const way = { type: 'way', id: ++id, version: 1, tags, nodes: [...nodes, nodes[0]].map(n => n.id) };
+        graph.loadJSON({ elements: [...nodes, way] });
+        return way.id;
+      };
+      return [ring(300, 300, 60, { landuse: 'grass' }), ring(300, 300, 20, { natural: 'water' })];
+    });
+    await ev(ids => window.p4.controller.select(ids.map(id => window.p4.graph.ways.get(id))), [around, hole]);
+    await tick();
+    const offers = [await tools(), await b.$eval('.tb-button:nth-child(4)', t => t.title)];
+    const multipolygon = () => ev(l => {
+      const { graph, controller } = window.p4;
+      return JSON.stringify([[...graph.relations.values()].filter(r => r.id < 0 && !r.deleted).map(r => [r.tags, r.members.map(m => [m.role, m.ref])]), graph.ways.get(l).tags, controller.state.constructor.name]);
+    }, around);
+    const made = [];
+    for (const act of [() => press('.tb-button:nth-child(4)'), key('h')]) {
+      await act();
+      made.push(await multipolygon());
+      await key('z')();
+      made.push(JSON.parse(await multipolygon())[0].length);
+      await ev(ids => window.p4.controller.select(ids.map(id => window.p4.graph.ways.get(id))), [around, hole]);
+    }
+    const wanted = JSON.stringify([[[{ landuse: 'grass', type: 'multipolygon' }, [['outer', around], ['inner', hole]]]], {}, 'SelectedWay']);
+    check('with an area in another selected, the merge button and H make a multipolygon', offers[0].startsWith('delete,arrow,x,multipolygon,') && offers[1] === 'Make multipolygon (H)' && made.join() === [wanted, 0, wanted, 0].join(), JSON.stringify([offers, made]));
     await press('.tb-expand');
     await select(['node', end]);
     const nodeTitle = await b.$eval('.tb-button', t => t.title);

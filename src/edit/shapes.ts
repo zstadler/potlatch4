@@ -243,6 +243,27 @@ export function distanceFromWay(way: Way, lon: number, latp: number): number {
   return aside < 0 ? -nearest : nearest;
 }
 
+/** Whether a way has a node or a part of a line in a box, in degrees and with latitudes in Mercator projection (Potlatch 3 Way.intersects). */
+export function intersects(way: Way, west: number, south: number, east: number, north: number): boolean {
+  return way.nodes.some((n, i) => {
+    const a = at(way.nodes[Math.max(0, i - 1)]);
+    const b = at(n);
+    let from = 0;
+    let to = 1;
+    // Cut the line from a to b at each side of the box, and see whether anything is left.
+    for (const [start, change, low, high] of [[a.x, b.x - a.x, west, east], [a.y, b.y - a.y, south, north]]) {
+      if (change === 0) {
+        if (start < low || start > high) return false;
+        continue;
+      }
+      const cuts = [(low - start) / change, (high - start) / change];
+      from = Math.max(from, Math.min(...cuts));
+      to = Math.min(to, Math.max(...cuts));
+    }
+    return from <= to;
+  });
+}
+
 /** The distance of `p` from the line through `a` and `b`, or from `a` when they are at the same place. */
 function distanceFromLine(p: Point, a: Point, b: Point): number {
   const length = Math.hypot(b.x - a.x, b.y - a.y);

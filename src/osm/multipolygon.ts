@@ -112,3 +112,40 @@ export function multipolygonRings(relation: Relation): Polygon[] {
   }
   return result;
 }
+
+/** The way that is or becomes the outer way of a multipolygon, its new inner ways, and the multipolygon if there is one. */
+export interface MultipolygonMembers {
+  outer: Way;
+  inners: Way[];
+  relation: Relation | undefined;
+}
+
+/**
+ * What to make a multipolygon of from `areas`: the outer way of an existing multipolygon, or else the largest area, and
+ * the areas in it that are not yet its holes, or null when there are none. Unlike Potlatch 3, an outer way with none of
+ * the other areas in it is passed over (Potlatch 3 ControllerState.multipolygonMembers).
+ */
+export function multipolygonMembers(areas: Way[]): MultipolygonMembers | null {
+  const candidates = areas.map(outer => ({ outer, relation: outer.findParentRelationsOfType('multipolygon', 'outer')[0] as Relation | undefined, size: areaOf(outer.nodes) }));
+  candidates.sort((a, b) => Number(!!b.relation) - Number(!!a.relation) || b.size - a.size);
+  for (const { outer, relation } of candidates) {
+    const lons = outer.nodes.map(n => n.lon);
+    const lats = outer.nodes.map(n => n.lat);
+    const [west, east, south, north] = [Math.min(...lons), Math.max(...lons), Math.min(...lats), Math.max(...lats)];
+    const inners = areas.filter(w => {
+      const { lon, lat } = w.nodes[0];
+      if (lon < west || lon > east || lat < south || lat > north || w === outer || relation?.hasMemberInRole(w, 'inner')) return false;
+      const n = w.nodes.find(n => !n.parents.has(outer));
+      return !!n && pointInPolygon(n.lon, n.lat, outer.nodes);
+    });
+    if (inners.length > 0) return { outer, inners, relation };
+  }
+  return null;
+}
+
+/** The size of a ring, to compare rings. */
+function areaOf(ring: Node[]): number {
+  let sum = 0;
+  for (let i = 1; i < ring.length; i++) sum += (ring[i].lon - ring[i - 1].lon) * (ring[i].latp + ring[i - 1].latp - 2 * ring[0].latp);
+  return Math.abs(sum);
+}

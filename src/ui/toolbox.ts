@@ -40,9 +40,12 @@ export class Toolbox {
         b.title = 'Split way (X)';
         return controller.state instanceof SelectedWayNode;
       }),
-      this.button('merge.svg', () => controller.mergeWays(), b => {
-        b.title = 'Merge ways (J)';
-        return controller.state instanceof SelectedMultiple && controller.state.hasAdjoiningWays();
+      this.button('merge.svg', () => controller.mergeWays(), (b, icon) => {
+        const multiple = controller.state instanceof SelectedMultiple ? controller.state : null;
+        const multipolygon = !!multiple?.multipolygonMembers();
+        b.title = multipolygon ? 'Make multipolygon (H)' : 'Merge ways (J)';
+        icon.src = `embedded/${multipolygon ? 'multipolygon' : 'merge'}.svg`;
+        return multipolygon || !!multiple?.hasAdjoiningWays();
       }));
     const more = element('div', 'tb-row',
       this.button('straighten.svg', () => controller.straightenSelection(), b => {
