@@ -431,6 +431,105 @@ describe('Toolbox commands (Potlatch 3 Toolbox)', () => {
     expect(state()).toBe('SelectedPOINode');
   });
 
+  it('selects the ways and POIs in a box drawn with Ctrl, in addition to the selection, and takes out those selected', () => {
+    const { c, way, node, mouse, state } = setup();
+    const partly = way([[150, 150], [500, 150]]);
+    const through = way([[0, 120], [500, 130]]);
+    const around = way([[50, 50], [400, 50], [400, 400]]);
+    const [poi, outside, gone] = [node(180, 180), node(300, 300), node(170, 170)];
+    gone.deleted = true;
+    const box = (keys = { ctrlKey: true }) => {
+      mouse('down', 200, 200, null, keys);
+      expect(mouse('move', 150, 120, null, keys)).toBe(true);
+      expect([state(), c.state.shownWay]).toEqual(['SelectArea', c.state.selection.length === 1 ? around : null]);
+      mouse('up', 100, 100, partly, keys);
+    };
+    box();
+    expect([state(), c.state.selection]).toEqual(['SelectedMultiple', [partly, through, poi]]);
+    box();
+    expect(state()).toBe('NoSelection');
+    c.select([around, partly]);
+    box({ metaKey: true } as never);
+    expect(c.state.selection).toEqual([around, through, poi]);
+    c.select([around]);
+    box();
+    expect(c.state.selection).toEqual([around, partly, through, poi]);
+    expect(outside.deleted).toBe(false);
+  });
+
+  it('keeps the selection after Ctrl+click on empty map, an empty box, or Esc', () => {
+    const { c, undo, way, node, mouse, key, state } = setup();
+    const w = way([[0, 0], [100, 0]]);
+    const other = way([w.nodes[1], [100, 300]]);
+    const poi = node(300, 0);
+    c.setState(new SelectedWayNode(other, 0));
+    w.insertNode(1, node(50, 0), a => a.doAction());
+    const click = (x: number, end: () => void) => {
+      mouse('down', 500, 500, null, { ctrlKey: true });
+      expect([state(), key('KeyB')]).toEqual(['SelectArea', false]);
+      if (x !== 500) mouse('move', x, 600, null, { ctrlKey: true });
+      end();
+    };
+    const same = (type: string, sel: Entity[]) => {
+      for (const [x, end] of [[500, () => mouse('up', 501, 501, null, { ctrlKey: true })], [600, () => mouse('up', 600, 600, null, { ctrlKey: true })], [600, () => { key('Escape'); mouse('up', 600, 600, null, { ctrlKey: true }); }]] as [number, () => void][]) {
+        click(x, end);
+        expect([state(), c.state.selection]).toEqual([type, sel]);
+      }
+    };
+    same('SelectedWayNode', [w.nodes[2]]);
+    expect(c.state.shownWay).toBe(other);
+    for (const sel of [[], [w], [poi]]) {
+      c.select(sel);
+      same(state(), sel);
+    }
+    c.select([w, poi]);
+    mouse('down', 100, 200, other, { ctrlKey: true });
+    same('SelectedMultiple', [w, poi, other]);
+    expect(undo.canUndo()).toBe(false);
+  });
+
+  it('draws the box from where the mouse was pressed, also after the map moved', () => {
+    const { c, map, mouse, key } = setup();
+    const calls: unknown[] = [];
+    const ctx = { rect: (...a: number[]) => calls.push(a.map(Math.round)) } as Record<string, unknown>;
+    for (const f of ['save', 'restore', 'beginPath', 'fill', 'stroke']) ctx[f] = () => {};
+    mouse('down', 100, 100, null, { ctrlKey: true });
+    mouse('move', 150, 80, null, { ctrlKey: true });
+    c.state.drawDrag(ctx as never);
+    map.toPoint = () => ({ x: 120, y: 90 });
+    c.state.drawDrag(ctx as never);
+    key('Escape');
+    c.state.drawDrag(ctx as never);
+    expect(calls).toEqual([[100, 100, 50, -20], [120, 90, 30, -10]]);
+  });
+
+  it('makes a multipolygon with H that takes the tags of the outer way, and adds holes to it', () => {
+    const { graph, c, undo, way, node, key, alerts, listen, state } = setup();
+    listen();
+    const square = (x: number, r: number, tags: Record<string, string>) => {
+      const start = node(x - r, 200 - r);
+      return way([start, [x + r, 200 - r], [x + r, 200 + r], [x - r, 200 + r], start], tags);
+    };
+    const [outer, a, b, line] = [square(200, 100, { landuse: 'grass', name: 'A' }), square(150, 20, { natural: 'water' }), square(250, 20, {}), way([[0, 0], [10, 10]])];
+    c.select([a, outer]);
+    key('KeyH');
+    const r = [...graph.relations.values()][0];
+    const list = () => r.members.map(m => `${m.role} ${m.ref}`);
+    expect([r.tags, list(), outer.tags, a.tags, state(), c.state.selection]).toEqual([{ landuse: 'grass', name: 'A', type: 'multipolygon' }, [`outer ${outer.id}`, `inner ${a.id}`], {}, { natural: 'water' }, 'SelectedWay', [outer]]);
+    c.select([a, b, outer]);
+    c.mergeWays();
+    expect([list(), graph.relations.size, undo.lastAction!.name]).toEqual([[`outer ${outer.id}`, `inner ${a.id}`, `inner ${b.id}`], 1, 'Add to multipolygon']);
+    c.undoEdit();
+    c.undoEdit();
+    expect([r.deleted, outer.tags, undo.canUndo(), undo.nextRedo!.name]).toEqual([true, { landuse: 'grass', name: 'A' }, false, 'Create multipolygon']);
+    for (const sel of [[a, b], [outer, a, line], [outer, a, a.nodes[0]]]) {
+      c.select(sel);
+      key('KeyH');
+      expect([state(), undo.canUndo()]).toEqual(['SelectedMultiple', false]);
+    }
+    expect(alerts).toEqual(Array(3).fill("Couldn't make the multipolygon"));
+  });
+
   it('finds adjoining ways only among ways that are not areas and share an end', () => {
     const { c, way, node } = setup();
     const line = way([[0, 0], [100, 0]]);

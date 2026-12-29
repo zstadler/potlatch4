@@ -22,6 +22,7 @@ const VIEWS = {
   'jerusalem-z18-node': '?bg=none&way=1078556618',
   'jerusalem-z18-multiple': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
   'jerusalem-z18-drawing': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
+  'jerusalem-z18-box': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
   'tag-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'route-list': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'turn-restrictions': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=19&lat=31.7770563&lon=35.2158213',
@@ -63,6 +64,13 @@ const SETUP = {
   'jerusalem-z18-multiple': () => {
     const { controller, graph } = window.p4;
     controller.select([graph.ways.get(1078556618), graph.ways.get(4719645)]);
+  },
+  'jerusalem-z18-box': () => {
+    const { controller, view } = window.p4;
+    for (const [type, x, y] of [['down', 300, 200], ['move', 600, 500]]) {
+      const ll = view.map.unproject([x, y]);
+      controller.mouseEvent({ type, x, y, lat: ll.lat, lon: ll.lng, shiftKey: false, ctrlKey: true, altKey: false }, null);
+    }
   },
   'jerusalem-z18-drawing': () => {
     const { controller, view } = window.p4;

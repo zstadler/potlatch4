@@ -985,6 +985,27 @@ describe('Undo and redo in any balanced order change nothing', () => {
     }, shape);
   });
 
+  it('for a multipolygon made of areas, with a hole added later', () => {
+    const areas = () => {
+      const g = small();
+      const ring = (id: number, r: number, lon: number) => [
+        ...[[-r, -r], [r, -r], [r, r], [-r, r]].map(([x, y], i) => ({ type: 'node', id: id + i, lat: 0.01 + y * 1e-4, lon: lon + x * 1e-4, version: 1 })),
+        { type: 'way', id, version: 1, nodes: [id, id + 1, id + 2, id + 3, id], tags: { building: `${id}` } }
+      ];
+      g.loadJSON({ elements: [...ring(100, 10, 0), ...ring(200, 2, 0.0005), ...ring(300, 2, -0.0005)] } as never);
+      return g;
+    };
+    check((g, undo) => {
+      const c = controllerOf(g, undo);
+      const make = (...ids: number[]) => {
+        c.select(ids.map(id => g.ways.get(id)!));
+        c.mergeWays();
+      };
+      make(200, 100);
+      make(100, 300);
+    }, areas);
+  });
+
   it('for a rectangle that takes the tags of a POI, and a way parallel to it', () => {
     const poi = () => {
       const g = small();

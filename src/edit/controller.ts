@@ -3,8 +3,9 @@ import {
   ReplaceNodeWithNewAction, SplitWayAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../osm/actions';
 import { Entity, Graph, Node, Relation, Way, type Tags } from '../osm/model';
+import { multipolygonMembers, type MultipolygonMembers } from '../osm/multipolygon';
 import type { Renderer } from '../render/renderer';
-import { circularise, distanceFromWay, latp2lat, parallel, quadrilateralise, simplify, straighten } from './shapes';
+import { circularise, distanceFromWay, intersects, latp2lat, parallel, quadrilateralise, simplify, straighten } from './shapes';
 
 /** A mouse event on the map, in map pixels and degrees (Potlatch 3 MouseEvent with localX/localY). */
 export interface MapMouseEvent {
@@ -131,7 +132,7 @@ export class EditController {
   mouseEvent(e: MapMouseEvent, entity: Entity | null): boolean {
     this.mouse = { x: e.x, y: e.y };
     this.setState(this.state.processMouseEvent(e, entity));
-    return this.state instanceof DrawRectangle;
+    return this.state instanceof DrawRectangle || this.state instanceof SelectArea;
   }
 
   /** Undo the last action, as the Z key does. */
@@ -217,9 +218,10 @@ export class EditController {
     this.setState((this.state as SelectedWayNode).splitWay());
   }
 
-  /** Merge the selected ways (Potlatch 3 Toolbox.doMerge). */
+  /** Make a multipolygon of the selected areas, or merge the selected ways (Potlatch 3 Toolbox.doMerge). */
   mergeWays(): void {
-    this.setState((this.state as SelectedMultiple).mergeWays());
+    const s = this.state as SelectedMultiple;
+    this.setState(s.multipolygonMembers() ? s.createMultipolygon() : s.mergeWays());
   }
 
   /** Pass a key press to the current state; returns whether the state used it. */
@@ -464,6 +466,7 @@ export abstract class ControllerState {
       if (entity instanceof Node && way && entity.parents.has(way)) return new DragWayNode(way, way.nodes.indexOf(entity), event, false);
       if (entity && this.selection.includes(entity)) return new DragSelection(this.selection, event);
       if (entity) return this.controller.findStateForSelection([entity]);
+      if (ctrl(event) && !event.shiftKey) return new SelectArea(event, this);
     } else if (event.type === 'up' && focus === null && !ctrl(event)) {
       return this instanceof NoSelection ? null : new NoSelection();
     }
@@ -863,14 +866,12 @@ export class SelectedRelation extends ControllerState {
   }
 }
 
-/** Several entities are selected with Ctrl+click (Potlatch 3 SelectedMultiple). */
+/** Several entities are selected with Ctrl+click or Ctrl+drag (Potlatch 3 SelectedMultiple). */
 export class SelectedMultiple extends ControllerState {
-  private initSelection: Entity[];
-
   /** Select `sel`. */
   constructor(sel: Entity[]) {
     super();
-    this.initSelection = sel.slice();
+    this.selection = sel.slice();
   }
 
   /** Ctrl+click adds or removes an entity. */
@@ -895,11 +896,12 @@ export class SelectedMultiple extends ControllerState {
     return null;
   }
 
-  /** J merges the selected ways. */
+  /** J merges the selected ways, and H makes a multipolygon of the selected areas. */
   override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     if (event.keyCode === 74) {
       return this.mergeWays();
     }
+    if (event.keyCode === 72) return this.createMultipolygon();
     return this.sharedKeyboardEvents(event);
   }
 
@@ -940,9 +942,108 @@ export class SelectedMultiple extends ControllerState {
     return this.controller.findStateForSelection(waylist);
   }
 
-  /** Select the entities. */
-  override enterState(): void {
-    this.selection = this.initSelection.slice();
+  /** What H makes a multipolygon of, or null when the selection is not only areas, one in another. */
+  multipolygonMembers(): MultipolygonMembers | null {
+    const areas = this.selection.filter((e): e is Way => e instanceof Way && e.isArea());
+    return areas.length === this.selection.length ? multipolygonMembers(areas) : null;
+  }
+
+  /**
+   * Make a multipolygon that takes the tags of its outer way, or add holes to an existing one (Potlatch 3
+   * SelectedMultiple.createMultipolygon).
+   */
+  createMultipolygon(): ControllerState {
+    const multi = this.multipolygonMembers();
+    if (!multi) {
+      this.controller.onAlert("Couldn't make the multipolygon");
+      return this;
+    }
+    const { outer, relation } = multi;
+    const inners = multi.inners.map(w => ({ type: w.type, ref: w.id, role: 'inner' }));
+    const undo = new CompositeUndoableAction(relation ? 'Add to multipolygon' : 'Create multipolygon');
+    if (relation) {
+      for (const m of inners) relation.appendMember(m, undo.push);
+    } else {
+      this.controller.graph.createRelation({ ...outer.tags, type: 'multipolygon' }, [{ type: outer.type, ref: outer.id, role: 'outer' }, ...inners], undo.push);
+      for (const k of Object.keys(outer.tags)) outer.setTag(k, null, undo.push);
+    }
+    this.controller.undo.addAction(undo);
+    return new SelectedWay(outer);
+  }
+}
+
+/**
+ * Ctrl+drag draws a box. Ways that are at least partly in it, and POIs in it, are added to the selection, or taken out
+ * of it if they were selected (Potlatch 3 SelectArea).
+ */
+export class SelectArea extends ControllerState {
+  private down: MapMouseEvent;
+  private previous: ControllerState;
+  private dropped = false;
+
+  /** Draw a box from the mouse event, in addition to what `previous` has selected. */
+  constructor(event: MapMouseEvent, previous: ControllerState) {
+    super();
+    this.down = event;
+    this.previous = previous;
+    this.selection = previous.selection;
+  }
+
+  /** Draw the box on mouse moves, and select on mouse up. A click, or a box with nothing in it, changes nothing. */
+  override processMouseEvent(event: MapMouseEvent, _entity: Entity | null): ControllerState {
+    const c = this.controller;
+    if (event.type !== 'up') {
+      c.map.redrawDrag();
+      return this;
+    }
+    if (this.dropped || (Math.abs(event.x - this.down.x) < DRAG_TOLERANCE && Math.abs(event.y - this.down.y) < DRAG_TOLERANCE)) return this.back();
+    const west = Math.min(this.down.lon, event.lon);
+    const east = Math.max(this.down.lon, event.lon);
+    const south = Math.min(this.down.lat, event.lat);
+    const north = Math.max(this.down.lat, event.lat);
+    const inside: Entity[] = [...c.graph.ways.values()].filter(w => !w.deleted && intersects(w, west, latp(south), east, latp(north)));
+    for (const n of c.graph.nodes.values()) {
+      if (!n.deleted && n.parentWays.length === 0 && n.lon >= west && n.lon <= east && n.lat >= south && n.lat <= north) inside.push(n);
+    }
+    if (inside.length === 0) return this.back();
+    const selected = new Set(this.selection);
+    for (const e of inside) if (!selected.delete(e)) selected.add(e);
+    return c.findStateForSelection([...selected]);
+  }
+
+  /** Esc drops the box; the selection comes back when the mouse is released, so that the release does not start a way. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    if (event.code !== 'Escape') return null;
+    this.dropped = true;
+    this.controller.map.redrawDrag();
+    return this;
+  }
+
+  /** The state before the box. A way node is selected anew, as undo can change its index. */
+  private back(): ControllerState {
+    const way = this.shownWay!;
+    return this.previous instanceof SelectedWayNode ? new SelectedWayNode(way, way.nodes.indexOf(this.selection[0] as Node)) : this.previous;
+  }
+
+  /** The way whose nodes were shown before. */
+  override get shownWay(): Way | null {
+    return this.previous.shownWay;
+  }
+
+  /** Draw the box. */
+  override drawDrag(ctx: CanvasRenderingContext2D): void {
+    if (this.dropped) return;
+    const c = this.controller;
+    const { x, y } = c.map.toPoint(this.down.lat, this.down.lon);
+    ctx.save();
+    ctx.fillStyle = 'rgba(221, 221, 255, 0.5)';
+    ctx.strokeStyle = '#ff0000';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.rect(x, y, c.mouse.x - x, c.mouse.y - y);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 }
 
