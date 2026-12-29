@@ -4,7 +4,7 @@ import {
 } from '../osm/actions';
 import { Entity, Graph, Node, Relation, Way, type Tags } from '../osm/model';
 import type { Renderer } from '../render/renderer';
-import { circularise, quadrilateralise, simplify, straighten } from './shapes';
+import { circularise, distanceFromWay, latp2lat, parallel, quadrilateralise, simplify, straighten } from './shapes';
 
 /** A mouse event on the map, in map pixels and degrees (Potlatch 3 MouseEvent with localX/localY). */
 export interface MapMouseEvent {
@@ -127,10 +127,11 @@ export class EditController {
     this.setState(new SelectedPOINode(action.node!));
   }
 
-  /** Pass a mouse event to the current state. */
-  mouseEvent(e: MapMouseEvent, entity: Entity | null): void {
+  /** Pass a mouse event to the current state. Returns whether the mouse now draws, instead of moving the map. */
+  mouseEvent(e: MapMouseEvent, entity: Entity | null): boolean {
     this.mouse = { x: e.x, y: e.y };
     this.setState(this.state.processMouseEvent(e, entity));
+    return this.state instanceof DrawRectangle;
   }
 
   /** Undo the last action, as the Z key does. */
@@ -204,6 +205,11 @@ export class EditController {
   /** The selected areas, and the areas of the selected nodes. */
   get selectedAreas(): Way[] {
     return [...new Set(this.state.selection.flatMap(e => (e instanceof Node ? e.parentWays : e instanceof Way ? [e] : [])))].filter(w => w.isArea());
+  }
+
+  /** Start a way parallel to the selected one (Potlatch 3 Toolbox.doParallelise). */
+  parallelWay(): void {
+    this.setState(new SelectedParallelWay(this.state.selectedWay!));
   }
 
   /** Split the way at the selected node (Potlatch 3 Toolbox.doSplit). */
@@ -524,7 +530,7 @@ export class SelectedWay extends ControllerState {
     return this.sharedMouseEvents(event, entity) ?? this;
   }
 
-  /** "/" cycles ways, Shift+Delete deletes, N goes to the other end, Q makes right-angled, V reverses, Y simplifies, "," and "." select a node. */
+  /** "/" cycles ways, Shift+Delete deletes, N goes to the other end, P draws a parallel way, Q makes right-angled, V reverses, Y simplifies, "," and "." select a node. */
   override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     switch (event.code) {
       case 'Slash': return this.cycleWays();
@@ -536,6 +542,7 @@ export class SelectedWay extends ControllerState {
     switch (event.keyCode) {
       case 78: this.otherEnd(); return this;
       case 82: if (event.shiftKey) this.repeatRelations(this.initWay); else this.repeatTags(this.initWay); return this;
+      case 80: return new SelectedParallelWay(this.initWay);
       case 81: this.makeRightAngled(this.initWay); return this;
       case 86: this.initWay.reverseNodes(this.addAction); return this;
       case 89: this.simplify(); return this;
@@ -790,10 +797,11 @@ export class SelectedPOINode extends SelectedNode {
     this.initNode = node;
   }
 
-  /** Ctrl+click adds to the selection. */
+  /** Ctrl+click adds to the selection, and Shift+click on empty map draws a rectangle. */
   override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
     if (event.type === 'move') return this;
     if (event.type === 'down' && ctrl(event) && !event.altKey && entity && entity !== this.initNode) return new SelectedMultiple([this.initNode, entity]);
+    if (event.type === 'down' && event.shiftKey && !entity && this.controller.map.isEditable()) return new DrawRectangle(this.initNode, event);
     if (event.type === 'up' && entity === this.initNode) return this;
     return this.sharedMouseEvents(event, entity) ?? this;
   }
@@ -1129,6 +1137,138 @@ export class DragSelection extends ControllerState {
   }
 
   /** Draw the selection in its place again. */
+  override exitState(_newState: ControllerState): void {
+    this.controller.endDrag();
+  }
+}
+
+/**
+ * A way parallel to another one follows the mouse, until a click creates it (Potlatch 3 SelectedParallelWay). It is
+ * created only then, so that leaving this state, or undoing an earlier action, leaves nothing behind.
+ */
+export class SelectedParallelWay extends ControllerState {
+  private originalWay: Way;
+  private way!: Way;
+  private placesAt: (offset: number) => { lat: number; lon: number }[];
+  private action = new CompositeUndoableAction('Create parallel way');
+
+  /** Draw a way parallel to `way`. */
+  constructor(way: Way) {
+    super();
+    this.originalWay = way;
+    this.placesAt = parallel(way);
+  }
+
+  /** The new way. */
+  override get shownWay(): Way {
+    return this.way;
+  }
+
+  /** Follow the mouse, and create the way with a click. */
+  override processMouseEvent(event: MapMouseEvent, _entity: Entity | null): ControllerState {
+    if (event.type === 'down') return this;
+    this.follow(event.lat, event.lon);
+    if (event.type === 'move') return this;
+    this.addAction(this.action);
+    return new SelectedWay(this.way);
+  }
+
+  /** Esc drops the way. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    return event.code === 'Escape' ? new NoSelection() : null;
+  }
+
+  /** Undo drops the way. */
+  override undoEdit(): ControllerState {
+    return new NoSelection();
+  }
+
+  /** Redo drops the way too, since the way it is parallel to can change. */
+  override redoEdit(): ControllerState {
+    return new NoSelection();
+  }
+
+  /** Make the way at the mouse, without adding it to the data. */
+  override enterState(): void {
+    const c = this.controller;
+    this.selection = [this.originalWay];
+    const nodes = this.placesAt(0).map(p => c.createNode({}, p.lat, p.lon, this.action.push));
+    this.way = c.graph.createWay({}, this.originalWay.isArea() ? [...nodes, nodes[0]] : nodes, this.action.push);
+    const { lat, lon } = c.mouseLatLon();
+    this.follow(lat, lon);
+    c.startDrag([this.way]);
+  }
+
+  /** Draw the way with the others, or no longer. */
+  override exitState(_newState: ControllerState): void {
+    this.controller.endDrag();
+  }
+
+  /** Put the way at lat/lon. */
+  private follow(lat: number, lon: number): void {
+    this.placesAt(distanceFromWay(this.originalWay, lon, latp(lat))).forEach((p, i) => Object.assign(this.way.nodes[i], p));
+    this.controller.map.redrawDrag();
+  }
+}
+
+/**
+ * Drawing a rectangle, with a POI, whose tags it takes, and the mouse at opposite corners. Dragging up or down then
+ * changes its shape, from the one it has, where Potlatch 3 starts from a square (Potlatch 3 DrawQuadrilateral).
+ */
+export class DrawRectangle extends ControllerState {
+  private sourceNode: Node;
+  private down: MapMouseEvent;
+  private way!: Way;
+  private action = new CompositeUndoableAction('Draw rectangle');
+  private dragging = false;
+
+  /** Draw a rectangle from `node` to the mouse event. */
+  constructor(node: Node, event: MapMouseEvent) {
+    super();
+    this.sourceNode = node;
+    this.down = event;
+  }
+
+  /** Turn the other two corners around the centre on mouse moves, a degree for each pixel; on mouse up, select the rectangle. */
+  override processMouseEvent(event: MapMouseEvent, _entity: Entity | null): ControllerState {
+    if (event.type === 'up') return new SelectedWay(this.way);
+    if (Math.abs(event.y - this.down.y) >= DRAG_TOLERANCE) this.dragging = true;
+    if (!this.dragging) return this;
+    const from = this.sourceNode;
+    const to = latp(this.down.lat);
+    const centre = { x: (from.lon + this.down.lon) / 2, y: (from.latp + to) / 2 };
+    const radius = Math.hypot(this.down.lon - from.lon, to - from.latp) / 2;
+    const angle = Math.atan2(from.lon - centre.x, to - centre.y) + (event.y - this.down.y) * Math.PI / 180;
+    [this.way.nodes[1], this.way.nodes[3]].forEach((n, i) => {
+      const side = i === 0 ? radius : -radius;
+      n.lat = latp2lat(centre.y + side * Math.cos(angle));
+      n.lon = centre.x + side * Math.sin(angle);
+    });
+    this.controller.map.redrawDrag();
+    return this;
+  }
+
+  /** Esc takes the rectangle away, where Potlatch 3 leaves it, and selects the POI again. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    if (event.code !== 'Escape') return null;
+    this.controller.undo.undoIfAction(CompositeUndoableAction, a => a === this.action);
+    return new SelectedPOINode(this.sourceNode);
+  }
+
+  /** Create the rectangle. */
+  override enterState(): void {
+    const c = this.controller;
+    const { lat, lon } = this.down;
+    const from = this.sourceNode;
+    const corners = [[lat, from.lon], [lat, lon], [from.lat, lon]].map(([la, lo]) => c.createNode({}, la, lo, this.action.push));
+    this.way = c.graph.createWay({ ...from.tags }, [from, ...corners, from], this.action.push);
+    for (const k of Object.keys(from.tags)) from.setTag(k, null, this.action.push);
+    this.addAction(this.action);
+    this.selection = [this.way];
+    c.startDrag([this.way]);
+  }
+
+  /** Draw the rectangle with the others again. */
   override exitState(_newState: ControllerState): void {
     this.controller.endDrag();
   }

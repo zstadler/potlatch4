@@ -1,4 +1,4 @@
-import { DragWayNode, DrawWay, SelectedMultiple, SelectedRelation, SelectedWay, SelectedWayNode, type EditController } from '../edit/controller';
+import { DragWayNode, DrawWay, SelectedMultiple, SelectedParallelWay, SelectedRelation, SelectedWay, SelectedWayNode, type EditController } from '../edit/controller';
 import { Node, Way } from '../osm/model';
 import { element } from './tagviewer';
 
@@ -8,6 +8,7 @@ const STORE = 'potlatch4.toolbox_visible';
 /** The floating toolbox with buttons that act on the selection (Potlatch 3 Toolbox). */
 export class Toolbox {
   readonly element: HTMLElement;
+  private controller: EditController;
   private onToggle: (visible: boolean) => void;
   private right = 5;
   private bottom = 30;
@@ -18,6 +19,7 @@ export class Toolbox {
    * `onToggle` is called when it is shown or hidden.
    */
   constructor(map: HTMLElement, controller: EditController, onToggle: (visible: boolean) => void) {
+    this.controller = controller;
     this.onToggle = onToggle;
     const close = element('button', 'tb-close', Object.assign(document.createElement('img'), { src: 'embedded/close_small.png', alt: '' }));
     close.title = 'Close';
@@ -54,6 +56,10 @@ export class Toolbox {
       this.button('quadrilateralise.svg', () => controller.quadrilateraliseSelection(), b => {
         b.title = 'Make right-angled (Q)';
         return !(controller.state instanceof DragWayNode) && controller.selectedAreas.length > 0;
+      }),
+      this.button('parallel.svg', () => controller.parallelWay(), b => {
+        b.title = 'Create parallel way (P)';
+        return controller.state instanceof SelectedWay && !(controller.state instanceof DrawWay);
       }));
     more.hidden = true;
     const expand = element('button', 'tb-expand', 'Show more');
@@ -75,9 +81,9 @@ export class Toolbox {
     this.onToggle(visible);
   }
 
-  /** Enable the buttons that can act on the selection. */
+  /** Enable the buttons that can act on the selection, none while a parallel way follows the mouse. */
   update(): void {
-    for (const { button, update } of this.buttons) button.disabled = !update(button, button.firstElementChild as HTMLImageElement);
+    for (const { button, update } of this.buttons) button.disabled = !update(button, button.firstElementChild as HTMLImageElement) || this.controller.state instanceof SelectedParallelWay;
   }
 
   /** A button with an icon; `update` sets its tooltip and icon, and returns whether it is enabled. */

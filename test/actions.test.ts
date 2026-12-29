@@ -4,9 +4,11 @@ import {
   AddNodeToWayAction, BeginWayAction, CompositeUndoableAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
   RemoveNodeByIndexAction, ReplaceNodeWithNewAction, SplitWayAction, UndoableAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../src/osm/actions';
+import { EditController } from '../src/edit/controller';
 import { circularise, quadrilateralise, simplify, straighten } from '../src/edit/shapes';
 import { DIFFERENT, EntityCollection } from '../src/osm/collection';
 import { Graph, Way, type Node, type Relation } from '../src/osm/model';
+import type { Renderer } from '../src/render/renderer';
 
 /** Read a recorded OSM API response from test/fixtures. */
 function fixture(name: string): { elements: never[] } {
@@ -41,6 +43,15 @@ function small(): Graph {
     { type: 'relation', id: 20, version: 1, tags: { type: 'route' }, members: [{ type: 'way', ref: 10, role: '' }, { type: 'node', ref: 5, role: 'stop' }] }
   ] } as never);
   return g;
+}
+
+/** A controller for `g` and `undo`, on a map of a hundred-thousandth of a degree for each pixel, with lat/lon 0/0 at pixel 0/0. */
+function controllerOf(g: Graph, undo: UndoStack): EditController {
+  const renderer = { selection: {}, dragged: new Set(), dragOffset: { x: 0, y: 0 }, waysAt: () => [] } as unknown as Renderer;
+  return new EditController(g, undo, renderer, {
+    toLatLon: (x, y) => ({ lat: -y * 1e-5, lon: x * 1e-5 }), toPoint: (lat, lon) => ({ x: lon * 1e5, y: -lat * 1e5 }),
+    bounds: () => ({ west: -1, south: -1, east: 1, north: 1 }), isEditable: () => true, panTo: () => {}, redraw: () => {}, redrawDrag: () => {}
+  });
 }
 
 /** Do `edit` on a fresh graph, then check that undo restores the graph exactly and redo repeats the edit. */
@@ -972,6 +983,25 @@ describe('Undo and redo in any balanced order change nothing', () => {
       simplify(area, () => true, 0.0002, undo.addAction);
       straighten(g.ways.get(14)!, () => true, undo.addAction);
     }, shape);
+  });
+
+  it('for a rectangle that takes the tags of a POI, and a way parallel to it', () => {
+    const poi = () => {
+      const g = small();
+      g.loadJSON({ elements: [{ type: 'node', id: 6, lat: 0.003, lon: 0, version: 1, tags: { building: 'yes', name: 'A' } }] } as never);
+      return g;
+    };
+    check((g, undo) => {
+      const c = controllerOf(g, undo);
+      const mouse = (type: 'down' | 'move' | 'up', x: number, y: number, shiftKey = false) => c.mouseEvent({ type, x, y, lat: -y * 1e-5, lon: x * 1e-5, shiftKey, ctrlKey: false, altKey: false }, null);
+      c.select([g.nodes.get(6)!]);
+      mouse('down', 100, -400, true);
+      mouse('move', 100, -380);
+      mouse('up', 100, -380);
+      c.parallelWay();
+      mouse('move', 150, -350);
+      mouse('up', 150, -350);
+    }, poi);
   });
 
   it('for drawing ways from empty map and from existing nodes', () => {

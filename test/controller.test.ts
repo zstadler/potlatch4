@@ -352,6 +352,85 @@ describe('Toolbox commands (Potlatch 3 Toolbox)', () => {
     expect([shed.nodes.length, alerts]).toEqual([5, ['Too small to simplify']]);
   });
 
+  it('draws a way parallel to the selected one at the mouse with P, created by a click as one action', () => {
+    const { graph, c, undo, way, mouse, key, state } = setup();
+    const w = way([[100, 100], [300, 100]], { highway: 'service' });
+    c.select([w]);
+    mouse('move', 200, 80);
+    key('KeyP');
+    const drawn = c.state.shownWay!;
+    const y = () => drawn.nodes.map(n => Math.round(-n.lat / PIXEL));
+    expect([y(), graph.ways.size, undo.canUndo(), c.renderer.dragged.has(drawn)]).toEqual([[80, 80], 1, false, true]);
+    mouse('move', 200, 140);
+    expect(y()).toEqual([140, 140]);
+    mouse('down', 200, 150);
+    expect(state()).toBe('SelectedParallelWay');
+    mouse('up', 200, 150);
+    expect([y(), state(), c.state.selection[0] === drawn, graph.ways.get(drawn.id), drawn.tags, c.renderer.dragged.size, undo.lastAction!.name]).toEqual([[150, 150], 'SelectedWay', true, drawn, {}, 0, 'Create parallel way']);
+    key('KeyR');
+    expect(drawn.tags).toEqual({ highway: 'service' });
+    c.undoEdit();
+    c.undoEdit();
+    expect([drawn.deleted, undo.canUndo()]).toEqual([true, false]);
+  });
+
+  it('leaves nothing of a parallel way after Esc, undo, redo or another key', () => {
+    const { graph, c, undo, way, node, key, state } = setup();
+    const start = node(100, 100);
+    const w = way([start, [300, 100], [300, 300], start]);
+    c.select([w]);
+    key('KeyV');
+    const before = ids(w);
+    for (const drop of [() => key('Escape'), () => c.undoEdit(), () => c.redoEdit()]) {
+      c.select([w]);
+      c.parallelWay();
+      expect(key('KeyB')).toBe(false);
+      expect([c.state.shownWay!.isArea(), c.state.shownWay!.nodes.length]).toEqual([true, 4]);
+      drop();
+      expect([state(), ids(w), graph.ways.size, graph.nodes.size, undo.canUndo(), c.renderer.dragged.size]).toEqual(['NoSelection', before, 1, 3, true, 0]);
+    }
+  });
+
+  it('draws a rectangle from a POI with Shift, which takes its tags and turns with the mouse', () => {
+    const { graph, c, undo, node, mouse, state } = setup();
+    const poi = node(100, 100, { building: 'yes' });
+    c.select([poi]);
+    mouse('down', 200, 150, null, { shiftKey: true });
+    const w = c.state.shownWay!;
+    const places = () => w.nodes.map(n => [Math.round(n.lon / PIXEL), Math.round(-n.lat / PIXEL)]);
+    const flat = [[100, 100], [100, 150], [200, 150], [200, 100], [100, 100]];
+    expect([places(), state(), w.tags, poi.tags]).toEqual([flat, 'DrawRectangle', { building: 'yes' }, {}]);
+    mouse('move', 201, 151);
+    expect(places()).toEqual(flat);
+    mouse('move', 200, 180);
+    const [a, b, d, e] = w.nodes;
+    expect([(a.lon - b.lon) * (d.lon - b.lon) + (a.latp - b.latp) * (d.latp - b.latp), (a.lon - e.lon) * (d.lon - e.lon) + (a.latp - e.latp) * (d.latp - e.latp)].map(v => Math.abs(v) < 1e-15)).toEqual([true, true]);
+    expect([places()[0], places()[2], JSON.stringify(places()) === JSON.stringify(flat)]).toEqual([flat[0], flat[2], false]);
+    mouse('up', 200, 180);
+    expect([state(), c.state.selection[0] === w, c.renderer.dragged.size]).toEqual(['SelectedWay', true, 0]);
+    const turned = places();
+    c.undoEdit();
+    expect([w.deleted, poi.tags, poi.deleted, undo.canUndo(), graph.ways.get(w.id)?.deleted ?? true]).toEqual([true, { building: 'yes' }, false, false, true]);
+    c.redoEdit();
+    expect([places(), w.tags, poi.tags]).toEqual([turned, { building: 'yes' }, {}]);
+  });
+
+  it('takes the rectangle away with Esc, and draws none where the map cannot be edited', () => {
+    const { c, undo, map, node, mouse, key, state } = setup();
+    const poi = node(100, 100, { building: 'yes' });
+    c.select([poi]);
+    mouse('down', 200, 150, null, { shiftKey: true });
+    const w = c.state.shownWay!;
+    expect([key('KeyB'), key('Escape')]).toEqual([false, true]);
+    expect([w.deleted, poi.tags, undo.canUndo(), undo.canRedo(), state()]).toEqual([true, { building: 'yes' }, false, false, 'SelectedPOINode']);
+    mouse('up', 200, 150);
+    expect([state(), undo.canUndo()]).toEqual(['NoSelection', false]);
+    map.isEditable = () => false;
+    c.select([poi]);
+    mouse('down', 200, 150, null, { shiftKey: true });
+    expect(state()).toBe('SelectedPOINode');
+  });
+
   it('finds adjoining ways only among ways that are not areas and share an end', () => {
     const { c, way, node } = setup();
     const line = way([[0, 0], [100, 0]]);

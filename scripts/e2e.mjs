@@ -2232,7 +2232,7 @@ try {
     await select(['way', line], ['way', area]);
     states.push(await tools());
     check('the toolbox and the toolbar enable the buttons that have something to do, as in Potlatch 3',
-      states.join('|').replace('anti-clockwise', 'clockwise') === 'x,x,x,x,x,x,x|x,x,x|delete,arrow,x,x,straighten,x,x|delete,clockwise,x,x,x,circle,quadrilateralise|delete,x,cut,x,x,x,x|delete,arrow,x,x,straighten,circle,quadrilateralise', states.join('|'));
+      states.join('|').replace('anti-clockwise', 'clockwise') === 'x,x,x,x,x,x,x,x|x,x,x|delete,arrow,x,x,straighten,x,x,parallel|delete,clockwise,x,x,x,circle,quadrilateralise,parallel|delete,x,cut,x,x,x,x,x|delete,arrow,x,x,straighten,circle,quadrilateralise,x', states.join('|'));
     /** The direction arrow's angle, and that of the way on the screen. */
     const arrow = () => ev(l => {
       const { graph, view } = window.p4;
@@ -2261,7 +2261,7 @@ try {
     const joinable = await tools();
     await tool(4);
     const merged = await ev(l => window.p4.controller.state.selection.map(e => e.id).join() === String(l), line);
-    check('the scissors split a way at the selected node, and the chain merges the parts', halves[1] < 0 && joinable === 'delete,arrow,x,merge,straighten,x,x' && merged, `${halves} ${joinable}`);
+    check('the scissors split a way at the selected node, and the chain merges the parts', halves[1] < 0 && joinable === 'delete,arrow,x,merge,straighten,x,x,x' && merged, `${halves} ${joinable}`);
     await press('#undo');
     await press('#undo');
     await select(['node', middle]);
@@ -2341,6 +2341,101 @@ try {
     await press('#options');
     const fine = await reshape(winding, key('y'));
     check('Y simplifies a way, less with a higher accuracy in Options', coarse.exact && fine.exact && coarse.now.length < fine.now.length && fine.now.length <= fine.old.length, [coarse.old, coarse.now, fine.now].map(n => n.length).join());
+    /** The current state, the ways and nodes made and not deleted, and the map's centre and zoom. */
+    const drawn = () => ev(() => {
+      const { controller, graph, view } = window.p4;
+      const made = m => [...m.values()].filter(e => e.id < 0 && !e.deleted);
+      return { state: controller.state.constructor.name, ways: made(graph.ways).map(w => w.nodes.map(n => [n.lon, n.lat, n.latp])), nodes: made(graph.nodes).length, view: `${view.map.getCenter()} ${view.map.getZoom()}` };
+    });
+    await select(['way', line]);
+    const beside = await ev(l => {
+      const { graph, view } = window.p4;
+      const [p, q] = graph.ways.get(l).nodes.map(n => view.map.project([n.lon, n.lat]));
+      const length = Math.hypot(q.x - p.x, q.y - p.y);
+      const r = document.getElementById('map').getBoundingClientRect();
+      const at = d => [r.left + (p.x + q.x) / 2 + d * (q.y - p.y) / length, r.top + (p.y + q.y) / 2 - d * (q.x - p.x) / length];
+      return [at(15), at(-25)];
+    }, line);
+    await b.mouse.move(...beside[0]);
+    await key('p')();
+    await b.mouse.move(...beside[1], { steps: 3 });
+    await tick();
+    const follows = [await drawn(), await tools(), await ev(() => window.p4.view.renderer.dragged.size > 0)];
+    await key('Escape')();
+    const dropped = await drawn();
+    await select(['way', line]);
+    await shapeTool('parallel')();
+    await b.mouse.move(...beside[1], { steps: 3 });
+    await b.mouse.down();
+    await b.mouse.up();
+    await tick();
+    const parallelWay = await drawn();
+    const away = await ev(([l, [x, y]]) => {
+      const { controller, graph, view } = window.p4;
+      const r = document.getElementById('map').getBoundingClientRect();
+      const mouse = view.map.unproject([x - r.left, y - r.top]);
+      const [p, q] = controller.state.selection[0].nodes.map(n => view.map.project([n.lon, n.lat]));
+      const m = view.map.project(mouse);
+      return [Math.abs((q.x - p.x) * (m.y - p.y) - (q.y - p.y) * (m.x - p.x)) / Math.hypot(q.x - p.x, q.y - p.y), controller.state.selection[0].nodes.length === graph.ways.get(l).nodes.length];
+    }, [line, beside[1]]);
+    await key('z')();
+    const unmade = await drawn();
+    check('P and the parallel button draw a way that follows the mouse, which Esc drops and a click creates there',
+      follows[0].state === 'SelectedParallelWay' && follows[0].ways.length === 0 && follows[1] === 'x,x,x,x,x,x,x,x' && follows[2] && dropped.state === 'NoSelection' && dropped.nodes === 0
+      && parallelWay.state === 'SelectedWay' && parallelWay.ways.length === 1 && away[0] < 1 && away[1] && unmade.ways.length === 0 && unmade.nodes === 0, JSON.stringify([follows, dropped, parallelWay, away, unmade]));
+    const corner = await ev(() => {
+      const { view, controller } = window.p4;
+      const r = document.getElementById('map').getBoundingClientRect();
+      const empty = (x, y) => !view.renderer.hitTest(x, y);
+      for (let y = 100; y < r.height - 200; y += 10) for (let x = 100; x < r.width - 300; x += 10) {
+        if (!empty(x, y) || !empty(x + 60, y + 40)) continue;
+        const { lat, lng } = view.map.unproject([x, y]);
+        controller.createPOI({ building: 'yes' }, lat, lng);
+        return [r.left + x, r.top + y];
+      }
+      return null;
+    });
+    const rectangle = async drag => {
+      await b.keyboard.down('Shift');
+      await b.mouse.move(corner[0] + 60, corner[1] + 40);
+      await b.mouse.down();
+      if (drag) await b.mouse.move(corner[0] + 60, corner[1] + 60, { steps: 5 });
+      await tick();
+      const during = [await drawn(), await ev(() => !!document.querySelector('.maplibregl-boxzoom'))];
+      if (drag === 'Escape') await b.keyboard.press('Escape');
+      await b.mouse.up();
+      await b.keyboard.up('Shift');
+      await tick();
+      return [...during, await drawn(), await ev(() => window.p4.controller.state.selection[0]?.tags.building)];
+    };
+    const start = await drawn();
+    const plain = await rectangle(false);
+    const width = plain[2].ways[0].map(n => n.slice(0, 2));
+    await key('z')();
+    const poi = await ev(() => [...window.p4.graph.nodes.values()].find(n => n.id < 0 && !n.deleted).id);
+    await select(['node', poi]);
+    const turned = await rectangle(true);
+    await key('z')();
+    await select(['node', poi]);
+    const escaped = await rectangle('Escape');
+    const bends = corners([...turned[2].ways[0]]);
+    check('Shift+click from a point draws a rectangle with its tags', plain[2].state === 'SelectedWay' && plain[3] === 'yes' && width[0][0] === width[1][0] && width[1][1] === width[2][1] && width[2][0] === width[3][0] && width[3][1] === width[0][1], JSON.stringify(plain));
+    check('dragging then changes the shape of the rectangle, without moving or zooming the map', turned[0].state === 'DrawRectangle' && !turned[1] && turned[2].state === 'SelectedWay' && turned[2].view === start.view
+      && JSON.stringify(turned[2].ways) !== JSON.stringify(plain[2].ways) && bends.length === 4 && Math.max(...bends) < 1e-6, JSON.stringify([turned, bends]));
+    check('Esc takes the rectangle away', escaped[2].state === 'NoSelection' && escaped[2].ways.length === 0 && escaped[2].nodes === 1, JSON.stringify(escaped));
+    const view0 = (await drawn()).view;
+    await b.keyboard.down('Shift');
+    await b.mouse.move(corner[0] + 60, corner[1] + 40);
+    await b.mouse.down();
+    await b.mouse.move(corner[0] + 160, corner[1] + 100, { steps: 5 });
+    await tick();
+    const box = await ev(() => !!document.querySelector('.maplibregl-boxzoom'));
+    await b.keyboard.press('Escape');
+    await b.mouse.up();
+    await b.keyboard.up('Shift');
+    await tick();
+    check('Shift+drag still zooms to a box with nothing selected', box && (await drawn()).view === view0, `${box}`);
+    await key('z')();
     await press('.tb-expand');
     await select(['node', end]);
     const nodeTitle = await b.$eval('.tb-button', t => t.title);
@@ -2349,7 +2444,7 @@ try {
     await select(['way', line]);
     const wayTitle = await b.$eval('.tb-button', t => t.title);
     await tool(1);
-    check('the bin deletes the selection, and its tooltip says what it deletes', await ev(l => window.p4.graph.ways.get(l).deleted, line) && await tools() === 'x,x,x,x,x,x,x'
+    check('the bin deletes the selection, and its tooltip says what it deletes', await ev(l => window.p4.graph.ways.get(l).deleted, line) && await tools() === 'x,x,x,x,x,x,x,x'
       && [nodeTitle, areaTitle, wayTitle].join() === 'Delete Node (Delete),Delete Area (Shift+Delete),Delete Way (Shift+Delete)', [nodeTitle, areaTitle, wayTitle].join());
     const asked = [];
     b.on('dialog', d => {
