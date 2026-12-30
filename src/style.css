@@ -44,6 +44,17 @@ body { display: flex; flex-direction: column; }
 .tv-menu div.disabled { color: #999; cursor: default; background: none; }
 .tv-label { padding: 2px 0; }
 .tv-dialog { width: 350px; padding: 0; border: 1px solid #888; font-family: 'DejaVu', sans-serif; font-size: 12px; }
+.hp-dialog { width: 760px; }
+.hp-links { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px; border-bottom: 1px solid #ddd; }
+.hp-links a, .hp-body a { color: #00c; text-decoration: underline; cursor: pointer; }
+.hp-body { height: 60vh; overflow: auto; padding: 0 10px 10px; background: #fff; line-height: 1.4; }
+.hp-body h2 { margin: 14px 0 6px; font-size: 14px; }
+.hp-body table { border-collapse: collapse; width: 100%; }
+.hp-body td { vertical-align: top; padding: 3px 6px; border-bottom: 1px solid #ddd; }
+.hp-body td:first-child { width: 45%; }
+.hp-body td img { width: 16px; height: 16px; vertical-align: middle; }
+.hp-body li { margin: 3px 0; }
+.hp-body kbd { padding: 0 4px; border: 1px solid #aaa; border-radius: 3px; background: #f4f4f4; font-family: inherit; }
 .hd-dialog { width: 700px; }
 .hd-body { max-height: 400px; overflow: auto; padding: 6px; background: #fff; }
 .hd-body table { border-collapse: collapse; width: 100%; }
