@@ -10,6 +10,7 @@ import { Entity, Graph, Node, Relation, Way, type JsonElement } from './osm/mode
 import { Uploader } from './osm/save';
 import { loadMapFeatures } from './presets/mapfeatures';
 import { Renderer } from './render/renderer';
+import { showHelp } from './ui/helpdialog';
 import { showHistory } from './ui/historydialog';
 import { AFAR_STORE, ask, SaveManager } from './ui/savedialog';
 import { SaveReminder } from './ui/savereminder';
@@ -386,6 +387,7 @@ view.setDimming(dimBox.checked);
 const fullscreenButton = document.getElementById('fullscreen')!;
 fullscreenButton.hidden = !document.fullscreenEnabled;
 fullscreenButton.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
+document.getElementById('help')!.onclick = showHelp;
 const controller = new EditController(graph, undo, renderer, {
   toLatLon: (x, y) => {
     const ll = view.map.unproject([x, y]);

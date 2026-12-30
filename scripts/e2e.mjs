@@ -3629,6 +3629,24 @@ try {
     await answer('Close');
     check('a click on the id shows it too, or why it could not be downloaded', failure.includes(`History for node ${nodeIds[0]}`) && failure.includes('Couldn\'t download the history: OSM API 404') && asked.includes(`node/${nodeIds[0]}/history.json`), failure);
 
+    await o.click('#help');
+    const help = await ev(() => {
+      const d = document.querySelector('dialog[open]');
+      const body = d.querySelector('.hp-body');
+      const links = [...d.querySelectorAll('.hp-links a')];
+      const headings = [...body.querySelectorAll('h2')];
+      links[4].click();
+      return {
+        links: links.map(a => a.textContent).join() === headings.map(h => h.textContent).join() && links.length > 5,
+        scrolled: body.scrollTop > 0 && Math.abs(headings[4].getBoundingClientRect().top - body.getBoundingClientRect().top) < 20,
+        focused: document.activeElement === body,
+        broken: [...body.querySelectorAll('img')].filter(i => !i.naturalWidth).length
+      };
+    });
+    await o.screenshot({ path: 'screenshots/e2e-help.png' });
+    await press('Escape');
+    check('Help lists its sections and goes to the one clicked, and Esc closes it', help.links && help.scrolled && help.focused && help.broken === 0 && await dialog() === null, JSON.stringify(help));
+
     await select(['way', wayId]);
     const map = await (await o.$('#map')).boundingBox();
     const canvas = () => ev(() => {

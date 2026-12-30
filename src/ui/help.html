@@ -1,0 +1,137 @@
+<p>Potlatch 4 is an editor for <a href="https://www.openstreetmap.org" target="_blank" rel="noopener">OpenStreetMap</a>, the free map that anyone can edit. On a Mac, use <kbd>Cmd</kbd> where this page says <kbd>Ctrl</kbd>.</p>
+
+<h2>Getting started</h2>
+<ol>
+  <li>Zoom in until the map data appears. Data is downloaded as you move the map.</li>
+  <li>Click a point or a way to select it, and edit it in the panel on the left. Click empty map to deselect.</li>
+  <li>Draw a way by clicking on empty map, or drag a point from the panel onto the map.</li>
+  <li>Click <b>Save</b>. The first time, a window opens to log in to OpenStreetMap. Describe your edits in the comment, so that other mappers know what you changed.</li>
+</ol>
+<p>Everything can be undone until you save. After 20 minutes with unsaved changes, Potlatch 4 reminds you to save.</p>
+
+<h2>Moving around</h2>
+<table>
+  <tr><td>Drag the map, or arrow keys</td><td>Move the map</td></tr>
+  <tr><td><kbd>Shift</kbd> + arrow keys</td><td>Move by half a screen</td></tr>
+  <tr><td>Mouse wheel, <b>+</b> and <b>-</b> on the map, <kbd>Page Up</kbd> and <kbd>Page Down</kbd></td><td>Zoom in and out</td></tr>
+  <tr><td><kbd>Shift</kbd> + drag on empty map</td><td>Zoom to a box</td></tr>
+</table>
+<p>The address of the page follows the map, the background and the selection, so you can copy it to return to the same place.</p>
+
+<h2>Drawing</h2>
+<table>
+  <tr><td>Click empty map</td><td>Start a way, and add a node with each further click</td></tr>
+  <tr><td>Click another way or its node while drawing</td><td>Make a junction</td></tr>
+  <tr><td>Double-click to add the last node, <kbd>Enter</kbd> or <kbd>Esc</kbd></td><td>Finish the way</td></tr>
+  <tr><td>Click the first node</td><td>Close the way, to make an area</td></tr>
+  <tr><td><kbd>Delete</kbd>, <kbd>Backspace</kbd> or <kbd>-</kbd> while drawing</td><td>Take back the last node</td></tr>
+  <tr><td><kbd>F</kbd> while drawing</td><td>Follow another way, once the last two nodes are on it</td></tr>
+  <tr><td>Click an end node of the selected way</td><td>Continue drawing from there</td></tr>
+  <tr><td><kbd>Shift</kbd> + click a node of the selected way</td><td>Start a new way from it</td></tr>
+  <tr><td>Double-click empty map</td><td>Add a point</td></tr>
+  <tr><td>Drag from the panel, with nothing selected</td><td>Add a point of that kind</td></tr>
+  <tr><td><kbd>Shift</kbd> + press on empty map and drag up or down, with a point selected</td><td>Draw a rectangle from the point to the mouse, and turn its sides. It takes the point's tags.</td></tr>
+</table>
+
+<h2>Selecting</h2>
+<table>
+  <tr><td><kbd>Ctrl</kbd> + click</td><td>Add an object to the selection, or take it out</td></tr>
+  <tr><td><kbd>Ctrl</kbd> + drag on empty map</td><td>Select everything that the box touches, or take out what is selected</td></tr>
+  <tr><td><kbd>/</kbd></td><td>Select another way at the same place</td></tr>
+  <tr><td><kbd>,</kbd> and <kbd>.</kbd></td><td>Select the previous or next node of the way</td></tr>
+  <tr><td><kbd>Shift</kbd> + <kbd>,</kbd> and <kbd>Shift</kbd> + <kbd>.</kbd></td><td>Go back or forward ten nodes</td></tr>
+  <tr><td><kbd>W</kbd></td><td>Select the whole way of the selected node</td></tr>
+  <tr><td><kbd>N</kbd></td><td>Go to the other end of the way</td></tr>
+</table>
+
+<h2>Editing points, nodes and ways</h2>
+<table>
+  <tr><td>Drag</td><td>Move the selected objects or a node of the selected way. <kbd>Esc</kbd> while dragging puts them back.</td></tr>
+  <tr><td><kbd>Shift</kbd> + click the selected way</td><td>Add a node to it. Drag to place it.</td></tr>
+  <tr><td><kbd>Shift</kbd> + click beside the way, with one of its nodes selected</td><td>Add a node to the way there, or move one that is close</td></tr>
+  <tr><td><kbd>Shift</kbd> + click a node outside the selected way</td><td>Add that node to the way</td></tr>
+  <tr><td><kbd>Delete</kbd> or <kbd>Backspace</kbd></td><td>Delete the selected point or node</td></tr>
+  <tr><td><kbd>Shift</kbd> + <kbd>Delete</kbd> or <kbd>Shift</kbd> + <kbd>Backspace</kbd></td><td>Delete the selected way</td></tr>
+  <tr><td><kbd>-</kbd></td><td>Take the node out of this way only</td></tr>
+  <tr><td><kbd>O</kbd></td><td>Replace the node with a new one at the mouse</td></tr>
+  <tr><td><kbd>J</kbd></td><td>Join the node or point to what is under it</td></tr>
+  <tr><td><kbd>Shift</kbd> + <kbd>J</kbd></td><td>Separate the way from the other ways at the node</td></tr>
+  <tr><td><kbd>X</kbd></td><td>Split the way at the selected node</td></tr>
+  <tr><td><kbd>J</kbd> with several ways selected</td><td>Merge the ways that meet at their ends</td></tr>
+  <tr><td><kbd>V</kbd></td><td>Reverse the direction of the way</td></tr>
+  <tr><td><kbd>P</kbd></td><td>Make a parallel way: move the mouse, and click to place it</td></tr>
+  <tr><td><kbd>Q</kbd></td><td>Make the corners of the area right-angled</td></tr>
+  <tr><td><kbd>Y</kbd></td><td>Simplify the way, by removing the nodes that hardly change its shape</td></tr>
+  <tr><td><kbd>H</kbd> with an outline and the areas inside it selected</td><td>Make a multipolygon, an area with holes</td></tr>
+  <tr><td><kbd>Z</kbd></td><td>Undo</td></tr>
+  <tr><td><kbd>Shift</kbd> + <kbd>Z</kbd></td><td>Redo</td></tr>
+  <tr><td><kbd>Esc</kbd></td><td>Return the selected objects to their last saved version, after a question</td></tr>
+</table>
+
+<h2>Tags</h2>
+<p>Tags say what an object is. With an object selected, the panel on the left has these pages:</p>
+<ul>
+  <li><b>Simple</b>: click the name of the kind of object to choose another one from the menu, and fill in the fields on its tabs. The information icon opens the documentation of that kind of object. The two icons at the bottom show the fields in tabs or in sliding windows.</li>
+  <li><b>Advanced</b>: all the tags and relations of the object. With several objects selected, a change applies to all of them.</li>
+  <li><b>Members</b>: the members of a relation. Drag them to change their order.</li>
+</ul>
+<table>
+  <tr><td><kbd>T</kbd></td><td>Switch between Simple and Advanced</td></tr>
+  <tr><td><kbd>+</kbd> or <kbd>=</kbd></td><td>Add a tag</td></tr>
+  <tr><td><kbd>R</kbd></td><td>Repeat the tags of the object of the same type that was selected before</td></tr>
+  <tr><td><kbd>Shift</kbd> + <kbd>R</kbd></td><td>Repeat its relations</td></tr>
+  <tr><td><kbd>B</kbd></td><td>Set the source tag to the current background</td></tr>
+  <tr><td><kbd>0</kbd></td><td>Remove all tags</td></tr>
+</table>
+
+<h2>Routes, turn restrictions and other relations</h2>
+<ul>
+  <li><b>Routes</b>: the tabs of a road or path list its walking, cycling and other routes. Choose the direction there, or click a route to edit it. <b>Add to a route</b> adds the way to a route or makes a new one.</li>
+  <li><b>Turn restrictions</b>: select the node of a junction where ways end, and click <b>Add new turn restriction</b>. Choose the sign and the ways it goes from and to. <b>Show</b> marks these ways on the map in red and blue.</li>
+  <li><b>All relations</b>: in the Advanced page, <b>Add to</b> adds the object to a relation, makes a new one or loads one by its id. Double-click a relation to edit it. Its menu selects or deselects all members, or deletes the relation.</li>
+</ul>
+
+<h2>Toolbox</h2>
+<p>The toolbox on the map acts on the selection. Drag its title to move it.</p>
+<table>
+  <tr><td><img src="embedded/delete.svg" alt=""> Delete</td><td>Delete the selected objects</td></tr>
+  <tr><td><img src="embedded/arrow.svg" alt=""> Reverse direction</td><td>Reverse the selected ways</td></tr>
+  <tr><td><img src="embedded/cut.svg" alt=""> Split way</td><td>Split the way at the selected node</td></tr>
+  <tr><td><img src="embedded/merge.svg" alt=""> Merge ways</td><td>Merge the selected ways that meet at their ends</td></tr>
+  <tr><td><img src="embedded/multipolygon.svg" alt=""> Make multipolygon</td><td>Replaces Merge ways while an outline and areas inside it are selected</td></tr>
+  <tr><td><img src="embedded/straighten.svg" alt=""> Straighten way</td><td>Move the nodes onto a straight line</td></tr>
+  <tr><td><img src="embedded/circle.svg" alt=""> Make circular</td><td>Make the selected areas round</td></tr>
+  <tr><td><img src="embedded/quadrilateralise.svg" alt=""> Make right-angled</td><td>Make the corners of the selected areas right-angled</td></tr>
+  <tr><td><img src="embedded/parallel.svg" alt=""> Create parallel way</td><td>Make a way beside the selected one</td></tr>
+</table>
+<p>Click <b>Show more</b> for the last four.</p>
+
+<h2>Background, style and options</h2>
+<table>
+  <tr><td>Background</td><td>The imagery or map below the data. The list depends on where you are.</td></tr>
+  <tr><td>Style</td><td>How the data is drawn</td></tr>
+  <tr><td>Dim</td><td>Dim the background</td></tr>
+  <tr><td><kbd>D</kbd></td><td>Dim the data, to see the background better</td></tr>
+  <tr><td>Full screen</td><td>Use the whole screen</td></tr>
+  <tr><td>Drag the edge of the panel</td><td>Make the panel wider or narrower</td></tr>
+  <tr><td>Options, Show toolbox</td><td>Show or hide the toolbox</td></tr>
+  <tr><td>Options, Show mouse latitude/longitude</td><td>Show the position of the mouse in the corner of the map</td></tr>
+  <tr><td>Options, Simplify accuracy</td><td>How closely <kbd>Y</kbd> keeps the shape of a way</td></tr>
+  <tr><td>Options, Map data server</td><td>Edit OpenStreetMap, or practise on its dev server</td></tr>
+  <tr><td>Options, Log out</td><td>Log out of the map data server</td></tr>
+  <tr><td>Options, Forget remembered answers</td><td>Ask again the questions whose answers were remembered</td></tr>
+  <tr><td>Options, Mapbox API key and Thunderforest API key</td><td>Add the backgrounds that need your own key</td></tr>
+</table>
+
+<h2>Checking</h2>
+<table>
+  <tr><td><kbd>H</kbd>, or click the id of the object in the panel</td><td>Show who changed the object, when and how</td></tr>
+  <tr><td><kbd>E</kbd></td><td>Measure the distance between two clicks. <kbd>Esc</kbd> cancels.</td></tr>
+</table>
+
+<h2>Saving</h2>
+<table>
+  <tr><td><kbd>S</kbd></td><td>Save your changes</td></tr>
+  <tr><td><kbd>C</kbd></td><td>Close the changeset. The next save then asks for a new comment.</td></tr>
+</table>
+<p>Saves are added to the same changeset while it is open. Check <b>Close changeset</b> when saving to close it each time. If another mapper changed the same object, Potlatch 4 asks what to do.</p>
