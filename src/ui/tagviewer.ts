@@ -38,8 +38,12 @@ export class TagViewer {
   loadRelation!: (id: number) => Promise<void>;
   /** Create a point with a feature's tags where it was dropped in the window. */
   onDrop!: (feature: Feature, x: number, y: number) => void;
+  /** Show an object's history. */
+  onHistory!: (entity: Entity) => void;
   /** Show the from and to ways of turn restrictions on the map. */
   onShowTurns!: (from: Way[], to: Way[]) => void;
+  /** The website of the map data server. */
+  web!: string;
   private root: HTMLElement;
   private undo: UndoStack;
   private graph: Graph;
@@ -483,6 +487,8 @@ export class TagViewer {
     const viewer = new TagViewer(root, this.undo, this.graph);
     viewer.onSelect = this.onSelect;
     viewer.loadRelation = this.loadRelation;
+    viewer.onHistory = this.onHistory;
+    viewer.web = this.web;
     viewer.mapFeatures = this.mapFeatures;
     viewer.setEntity([relation]);
     const editor = { dialog, viewer, relation };
@@ -656,11 +662,16 @@ export class TagViewer {
     return bar;
   }
 
-  /** The shown object's type and id, linked to openstreetmap.org once it is there, and the menu of related objects. */
+  /** The shown object's type and id, which shows its history and links to its page once it is on the server, and the menu of related objects. */
   private entityLine(shown: Entity): HTMLElement {
     const id = document.createElement(shown.id > 0 ? 'a' : 'span');
     if (id instanceof HTMLAnchorElement) {
-      id.href = `https://www.openstreetmap.org/${shown.type}/${shown.id}`;
+      id.href = `${this.web}/${shown.type}/${shown.id}`;
+      id.title = 'Show history';
+      id.onclick = e => {
+        e.preventDefault();
+        this.onHistory(shown);
+      };
       id.target = '_blank';
       id.rel = 'noopener';
     }

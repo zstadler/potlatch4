@@ -243,6 +243,7 @@ export function dropdown(key: string, items: Item[], selected: number, listClass
   button.onkeydown = e => {
     if (e.key === 'Escape' && list) {
       e.preventDefault();
+      e.stopPropagation();
       close();
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();

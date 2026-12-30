@@ -468,7 +468,7 @@ export class Relation extends Entity {
 }
 
 /** OSM API JSON element, as returned by /api/0.6/map.json. */
-interface JsonElement {
+export interface JsonElement {
   type: EntityType;
   id: number;
   lat?: number;
@@ -477,6 +477,8 @@ interface JsonElement {
   tags?: Tags;
   nodes?: number[];
   members?: Member[];
+  /** False for a deleted object, which only some requests return. */
+  visible?: boolean;
 }
 
 /** The set of loaded entities. */

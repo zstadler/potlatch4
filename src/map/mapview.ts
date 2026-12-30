@@ -32,7 +32,7 @@ export class MapView {
   private dragCtx: CanvasRenderingContext2D;
   private dragPending = false;
   /** Where the mouse was pressed, and whether the press began on empty map, which MapLibre pans or box-zooms. */
-  private press: { x: number; y: number; onMap: boolean; moved: boolean } | null = null;
+  private press: { x: number; y: number; onMap: boolean; moved: boolean; ignored: boolean } | null = null;
   private lastViewKey = '';
   private dirty = true;
 
@@ -104,7 +104,7 @@ export class MapView {
       const p = this.point(e);
       const hit = this.renderer.hitTest(p.x, p.y);
       const draws = this.mouse('down', e, hit);
-      this.press = { ...p, onMap: !hit && !draws, moved: false };
+      this.press = { ...p, onMap: !hit && !draws, moved: false, ignored: false };
       if (!this.press.onMap) this.map.dragPan.disable();
       if (draws) this.map.boxZoom.disable();
     }, true);
@@ -133,9 +133,14 @@ export class MapView {
     this.press = null;
     this.map.dragPan.enable();
     this.map.boxZoom.enable();
-    if (press.onMap && press.moved) return;
+    if (press.ignored || (press.onMap && press.moved)) return;
     const p = this.point(e);
     this.mouse('up', e, this.renderer.hitTest(p.x, p.y));
+  }
+
+  /** Do not pass on the release of a mouse button that is pressed now. */
+  ignorePress(): void {
+    if (this.press) this.press.ignored = true;
   }
 
   /** Map pixels of a mouse event. */

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Compare screenshots of fixed views, some with a selection or a way being drawn, of the tag panel and of the toolbox, with approved
+ * Compare screenshots of fixed views, some with a selection or a way being drawn, of the tag panel, the toolbox and the history, with approved
  * images in test/baselines, in headless Chrome with recorded OSM API data. A view fails when more than MAX_DIFF of its pixels differ; its screenshot and a
  * diff image are written to screenshots/visual/. Pass --update to approve the current output as the baselines.
  */
@@ -27,10 +27,22 @@ const VIEWS = {
   'route-list': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'turn-restrictions': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=19&lat=31.7770563&lon=35.2158213',
   'turn-restrictions-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
-  'toolbox': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
+  'toolbox': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'history': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
-/** Views whose screenshot is of a panel rather than the map: the tag panel or the toolbox. */
-const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel']]);
+/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox or the history. */
+const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog']]);
+/** The history shown in the history view. */
+const HISTORY = [
+  { version: 1, timestamp: '2026-01-02T03:04:05Z', changeset: 1, user: 'First mapper', lat: 31.7776, lon: 35.2162, tags: { shop: 'books' } },
+  { version: 2, timestamp: '2026-02-03T04:05:06Z', changeset: 2, user: 'Second mapper', lat: 31.7777, lon: 35.2162, tags: { shop: 'books', 'name:en': 'Stein Books', opening_hours: 'Su-Th 10:00-19:00; Fr 10:00-13:00' } }
+];
+const CHANGESETS = [{ id: 1, tags: { comment: 'Shops' } }, { id: 2, tags: { comment: 'Names and opening hours of the shops in the city centre' } }];
+/** Answer the requests of the history view. */
+const answer = (_request, url) => {
+  const body = url.pathname.endsWith('/history.json') ? { elements: HISTORY.map(v => ({ type: 'node', id: 560675176, ...v })) } : url.pathname.endsWith('/changesets.json') ? { changesets: CHANGESETS } : null;
+  return body ? { status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) } : undefined;
+};
 /** Show the first turn restriction at a junction node, run in the page. */
 const showTurn = () => {
   const { controller, graph } = window.p4;
@@ -51,6 +63,11 @@ const SETUP = {
     const { controller, graph } = window.p4;
     controller.select([graph.ways.get(4719645)]);
     document.querySelector('.tb-expand').click();
+  },
+  'history': () => {
+    const { controller, graph } = window.p4;
+    controller.select([graph.nodes.get(560675176)]);
+    document.querySelector('.tv-id a').click();
   },
   'route-list': () => {
     const { controller, graph } = window.p4;
@@ -104,7 +121,7 @@ try {
   for (const [name, query] of Object.entries(VIEWS)) {
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 800 });
-    await mockApi(page);
+    await mockApi(page, answer);
     await page.goto(`http://localhost:1423/${query}`);
     await page.waitForFunction(() => window.p4);
     await page.evaluate(() => window.p4.ready());

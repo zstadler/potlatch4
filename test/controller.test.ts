@@ -18,7 +18,7 @@ function setup() {
   } as unknown as Renderer;
   const map: EditorMap = {
     toLatLon: (x, y) => ({ lat: -y * PIXEL, lon: x * PIXEL }), toPoint: (lat, lon) => ({ x: lon / PIXEL, y: -lat / PIXEL }),
-    bounds: () => ({ west: 0, south: -800 * PIXEL, east: 1000 * PIXEL, north: 0 }), isEditable: () => true, panTo: vi.fn(), redraw: vi.fn(), redrawDrag: vi.fn()
+    bounds: () => ({ west: 0, south: -800 * PIXEL, east: 1000 * PIXEL, north: 0 }), isEditable: () => true, panTo: vi.fn(), redraw: vi.fn(), redrawDrag: vi.fn(), ignorePress: vi.fn()
   };
   const c = new EditController(graph, undo, renderer, map);
   const done = (action: { doAction(): number }) => { action.doAction(); };
@@ -798,5 +798,107 @@ describe('Drawing a way (Potlatch 3 DrawWay)', () => {
 
   it('stops following a closed way where the way being drawn has gone round', () => {
     expect(follow([0, 1, 2, 3, 0], true)).toEqual([0, 1, 2, 3, 0]);
+  });
+});
+
+describe('Object commands (Potlatch 3 ControllerState)', () => {
+  it('shows the history of the selected object with H if it is in OSM, and does nothing until someone listens', () => {
+    const { graph, c, way, key, alerts, listen } = setup();
+    listen();
+    graph.loadJSON({ elements: [{ type: 'node', id: 7, lat: 0, lon: 0, version: 1 }] });
+    key('KeyH');
+    c.select([way([[0, 0], [100, 0]])]);
+    key('KeyH');
+    c.select([graph.nodes.get(7)!]);
+    key('KeyH');
+    const shown: Entity[] = [];
+    c.onHistory = e => shown.push(e);
+    key('KeyH');
+    expect([alerts, shown]).toEqual([["Can't show history, nothing selected", "Can't show history of an unsaved object"], [graph.nodes.get(7)]]);
+  });
+
+  it('asks with Esc to revert the selected objects that are in OSM', () => {
+    const { graph, c, node, key, state } = setup();
+    graph.loadJSON({ elements: [{ type: 'node', id: 7, lat: 0, lon: 0, version: 1 }] });
+    const old = graph.nodes.get(7)!;
+    const fresh = node(5, 5);
+    c.select([fresh, old]);
+    expect(key('Escape')).toBe(true);
+    const asked: Entity[][] = [];
+    c.onRevert = e => asked.push(e);
+    key('Escape');
+    c.select([fresh]);
+    key('Escape');
+    expect([asked, state()]).toEqual([[[old]], 'SelectedPOINode']);
+  });
+
+  it('reverts in one undo step, and keeps the way of a selected node unless the node leaves it', () => {
+    const { graph, undo, c, state } = setup();
+    const server = [
+      { type: 'node' as const, id: 1, lat: 0, lon: 0, version: 1 }, { type: 'node' as const, id: 2, lat: 0, lon: 1, version: 1 }, { type: 'node' as const, id: 3, lat: 0, lon: 2, version: 1 },
+      { type: 'way' as const, id: 10, version: 1, nodes: [1, 2] }
+    ];
+    graph.loadJSON({ elements: server });
+    const w = graph.ways.get(10)!;
+    w.nodes[1].setLatLon(1, 1, undo.addAction);
+    c.setState(new SelectedWayNode(w, 1));
+    c.revert([w.nodes[1]], [server[1]]);
+    expect([state(), c.state.shownWay, w.nodes[1].lat, undo.lastAction!.name]).toEqual(['SelectedWayNode', w, 0, 'Revert to server version']);
+    c.undoEdit();
+    expect(w.nodes[1].lat).toBe(1);
+    w.appendNode(graph.nodes.get(3)!, undo.addAction);
+    c.select([w]);
+    c.revert([w], server);
+    expect([state(), w.nodes.length]).toEqual(['SelectedWay', 2]);
+  });
+
+  it('measures the distance between two clicks with E and goes back to the state before', () => {
+    const { c, map, way, mouse, key, state, alerts, listen, undo } = setup();
+    listen();
+    const w = way([[0, 0], [100, 0]]);
+    c.setState(new SelectedWayNode(w, 1));
+    key('KeyE');
+    expect([state(), c.state.selection, c.state.shownWay, key('KeyD')]).toEqual(['Measurement', [w.nodes[1]], w, false]);
+    const calls: string[] = [];
+    const ctx = new Proxy({}, { get: (_t, name: string) => (...args: number[]) => { calls.push(`${name} ${args}`); }, set: () => true }) as CanvasRenderingContext2D;
+    c.state.drawDrag(ctx);
+    expect(calls).toEqual([]);
+    mouse('down', 10, 10);
+    mouse('up', 10, 10);
+    mouse('move', 40, 50);
+    c.state.drawDrag(ctx);
+    expect(calls).toContain('moveTo 10,10');
+    expect(calls).toContain('lineTo 40,50');
+    mouse('up', 40, 50);
+    expect([state(), c.state.shownWay, alerts.length]).toEqual(['SelectedWayNode', w, 1]);
+    expect(Number(/^Distance (\d+(\.\d)?)m$/.exec(alerts[0])![1])).toBeCloseTo(50 * PIXEL * Math.PI / 180 * 3958.75 * 1609, 1);
+    key('KeyE');
+    key('Escape');
+    expect([state(), alerts.length]).toEqual(['SelectedWayNode', 1]);
+    key('KeyE');
+    mouse('down', 20, 20);
+    mouse('up', 20, 20);
+    key('Escape');
+    expect(map.ignorePress).toHaveBeenCalledTimes(2);
+    expect([state(), alerts.length]).toEqual(['SelectedWayNode', 1]);
+    w.setTag('highway', 'path', undo.addAction);
+    key('KeyE');
+    c.undoEdit();
+    expect([state(), w.tags]).toEqual(['SelectedWayNode', {}]);
+    key('KeyE');
+    c.redoEdit();
+    expect([state(), w.tags]).toEqual(['SelectedWayNode', { highway: 'path' }]);
+  });
+
+  it('measures while drawing, but not from a way with one node, which would go', () => {
+    const { mouse, key, state } = setup();
+    mouse('up', 100, 100);
+    key('KeyE');
+    expect(state()).toBe('DrawWay');
+    mouse('up', 200, 100);
+    key('KeyE');
+    expect(state()).toBe('Measurement');
+    key('Escape');
+    expect(state()).toBe('DrawWay');
   });
 });

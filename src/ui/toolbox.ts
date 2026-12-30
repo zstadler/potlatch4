@@ -1,4 +1,4 @@
-import { DragWayNode, DrawWay, SelectedMultiple, SelectedParallelWay, SelectedRelation, SelectedWay, SelectedWayNode, type EditController } from '../edit/controller';
+import { DragWayNode, DrawWay, Measurement, SelectedMultiple, SelectedParallelWay, SelectedRelation, SelectedWay, SelectedWayNode, type EditController } from '../edit/controller';
 import { Node, Way } from '../osm/model';
 import { element } from './tagviewer';
 
@@ -84,9 +84,9 @@ export class Toolbox {
     this.onToggle(visible);
   }
 
-  /** Enable the buttons that can act on the selection, none while a parallel way follows the mouse. */
+  /** Enable the buttons that can act on the selection, none while a parallel way follows the mouse or a distance is measured. */
   update(): void {
-    for (const { button, update } of this.buttons) button.disabled = !update(button, button.firstElementChild as HTMLImageElement) || this.controller.state instanceof SelectedParallelWay;
+    for (const { button, update } of this.buttons) button.disabled = !update(button, button.firstElementChild as HTMLImageElement) || this.controller.state instanceof SelectedParallelWay || this.controller.state instanceof Measurement;
   }
 
   /** A button with an icon; `update` sets its tooltip and icon, and returns whether it is enabled. */

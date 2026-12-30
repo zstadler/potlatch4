@@ -8,6 +8,7 @@ body { display: flex; flex-direction: column; }
 #sidebar { width: 25%; min-width: 120px; display: flex; flex-direction: column; background: #f4f4f4; font-family: 'DejaVu', sans-serif; font-size: 12px; overflow: hidden; }
 #divider { width: 5px; cursor: col-resize; background: #ccc; touch-action: none; }
 #map { position: relative; flex: 1; }
+#position { position: absolute; left: 0; top: 0; padding: 2px 4px; background: #fff; font-family: 'DejaVu', sans-serif; font-size: 12px; white-space: pre; pointer-events: none; z-index: 1; }
 #map canvas.p4-overlay { position: absolute; top: 0; left: 0; pointer-events: none; }
 .tv-content { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 4px; }
 .tv-advanced { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -43,6 +44,13 @@ body { display: flex; flex-direction: column; }
 .tv-menu div.disabled { color: #999; cursor: default; background: none; }
 .tv-label { padding: 2px 0; }
 .tv-dialog { width: 350px; padding: 0; border: 1px solid #888; font-family: 'DejaVu', sans-serif; font-size: 12px; }
+.hd-dialog { width: 700px; }
+.hd-body { max-height: 400px; overflow: auto; padding: 6px; background: #fff; }
+.hd-body table { border-collapse: collapse; width: 100%; }
+.hd-body th, .hd-body td { text-align: left; vertical-align: top; padding: 2px 6px; border-bottom: 1px solid #ddd; overflow-wrap: anywhere; }
+.hd-body th { overflow-wrap: normal; background: #ddd; }
+.hd-body td:nth-child(4) { overflow-wrap: break-word; }
+.hd-body td:nth-child(2) { white-space: nowrap; }
 .tv-dialog > p, .tv-dialog > label, .tv-dialog > .tv-list { margin: 6px; }
 .tv-title { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px; background: #ddd; font-weight: bold; }
 .tv-close { border: 0; background: none; cursor: pointer; font-size: 16px; }

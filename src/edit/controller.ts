@@ -2,8 +2,10 @@ import {
   BeginWayAction, CompositeUndoableAction, CreateEntityAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
   ReplaceNodeWithNewAction, SplitWayAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../osm/actions';
-import { Entity, Graph, Node, Relation, Way, type Tags } from '../osm/model';
+import { Entity, Graph, Node, Relation, Way, type JsonElement, type Tags } from '../osm/model';
 import { multipolygonMembers, type MultipolygonMembers } from '../osm/multipolygon';
+import { RevertAction } from '../osm/revert';
+import { distance } from '../osm/save';
 import type { Renderer } from '../render/renderer';
 import { circularise, distanceFromWay, intersects, latp2lat, parallel, quadrilateralise, simplify, straighten } from './shapes';
 
@@ -35,6 +37,8 @@ export interface EditorMap {
   redraw(): void;
   /** Redraw the drawing layer above the data, such as the line being drawn. */
   redrawDrag(): void;
+  /** Do not pass on the release of a mouse button that is pressed now. */
+  ignorePress(): void;
 }
 
 /** Pixels from the last node drawn within which a click counts as a click on it. */
@@ -74,6 +78,10 @@ export class EditController {
   onSelectionChange: (selection: Entity[]) => void = () => {};
   /** Called with a short message for the user, as Potlatch 3's alerts. */
   onAlert: (message: string) => void = () => {};
+  /** Called with the objects to return to the server's version, after asking. */
+  onRevert: (entities: Entity[]) => void = () => {};
+  /** Called to show an object's history. */
+  onHistory: (entity: Entity) => void = () => {};
   /** The source tag of the current background, for B, or null for none. */
   sourceTag: () => string | null = () => null;
   /** Tags copied from the last tagged node and way left, for R (Potlatch 3 EditController.clipboards). */
@@ -222,6 +230,19 @@ export class EditController {
   mergeWays(): void {
     const s = this.state as SelectedMultiple;
     this.setState(s.multipolygonMembers() ? s.createMultipolygon() : s.mergeWays());
+  }
+
+  /**
+   * Return objects to the server's version, with the nodes of ways, and select them. Drawing and dragging stop first
+   * (Potlatch 3 ControllerState.revertHandler).
+   */
+  revert(entities: Entity[], elements: JsonElement[]): void {
+    const way = this.state instanceof SelectedWayNode ? this.state.shownWay : null;
+    this.setState(new NoSelection());
+    this.undo.addAction(new RevertAction(this.graph, elements));
+    const index = way ? way.nodes.indexOf(entities[0] as Node) : -1;
+    if (way && index !== -1) this.setState(new SelectedWayNode(way, index));
+    else this.select(entities.map(e => this.graph.entity(e.type, e.id)!));
   }
 
   /** Pass a key press to the current state; returns whether the state used it. */
@@ -388,7 +409,8 @@ export abstract class ControllerState {
 
   /**
    * Keys that work in most states (Potlatch 3 ControllerState.sharedKeyboardEvents): 0 removes the tags, B sets the
-   * source tag, Z and Shift+Z undo and redo.
+   * source tag, E measures a distance, H shows the history, Esc returns to the server's version, Z and Shift+Z undo
+   * and redo.
    */
   protected sharedKeyboardEvents(event: KeyboardEvent): ControllerState | null {
     if (ctrl(event) || event.altKey) return null;
@@ -400,8 +422,27 @@ export abstract class ControllerState {
       this.setSourceTag();
       return this;
     }
+    if (event.keyCode === 69 && !(this instanceof DrawWay && this.selectedWay!.nodes.length === 1)) return new Measurement(this);
+    if (event.keyCode === 72) {
+      this.showHistory();
+      return this;
+    }
+    if (event.code === 'Escape') {
+      const saved = this.selection.filter(e => e.id > 0);
+      if (saved.length > 0) this.controller.onRevert(saved);
+      return this;
+    }
     if (event.keyCode !== 90) return null;
     return event.shiftKey ? this.redoEdit() : this.undoEdit();
+  }
+
+  /** Show the history of the selected object, if it is in OSM (Potlatch 3 ControllerState.showHistory). */
+  private showHistory(): void {
+    const c = this.controller;
+    const entity = this.firstSelected;
+    if (!entity) c.onAlert("Can't show history, nothing selected");
+    else if (entity.id < 0) c.onAlert("Can't show history of an unsaved object");
+    else c.onHistory(entity);
   }
 
   /** Make a way right-angled if it is an area. */
@@ -472,6 +513,12 @@ export abstract class ControllerState {
     }
     return null;
   }
+}
+
+/** Go back to the state before a temporary one. A way node is selected anew, as undo can change its index. */
+function resume(previous: ControllerState): ControllerState {
+  const way = previous.shownWay!;
+  return previous instanceof SelectedWayNode ? new SelectedWayNode(way, way.nodes.indexOf(previous.selection[0] as Node)) : previous;
 }
 
 /** Nothing selected: a click on empty map starts a way (Potlatch 3 NoSelection). */
@@ -996,7 +1043,7 @@ export class SelectArea extends ControllerState {
       c.map.redrawDrag();
       return this;
     }
-    if (this.dropped || (Math.abs(event.x - this.down.x) < DRAG_TOLERANCE && Math.abs(event.y - this.down.y) < DRAG_TOLERANCE)) return this.back();
+    if (this.dropped || (Math.abs(event.x - this.down.x) < DRAG_TOLERANCE && Math.abs(event.y - this.down.y) < DRAG_TOLERANCE)) return resume(this.previous);
     const west = Math.min(this.down.lon, event.lon);
     const east = Math.max(this.down.lon, event.lon);
     const south = Math.min(this.down.lat, event.lat);
@@ -1005,7 +1052,7 @@ export class SelectArea extends ControllerState {
     for (const n of c.graph.nodes.values()) {
       if (!n.deleted && n.parentWays.length === 0 && n.lon >= west && n.lon <= east && n.lat >= south && n.lat <= north) inside.push(n);
     }
-    if (inside.length === 0) return this.back();
+    if (inside.length === 0) return resume(this.previous);
     const selected = new Set(this.selection);
     for (const e of inside) if (!selected.delete(e)) selected.add(e);
     return c.findStateForSelection([...selected]);
@@ -1017,12 +1064,6 @@ export class SelectArea extends ControllerState {
     this.dropped = true;
     this.controller.map.redrawDrag();
     return this;
-  }
-
-  /** The state before the box. A way node is selected anew, as undo can change its index. */
-  private back(): ControllerState {
-    const way = this.shownWay!;
-    return this.previous instanceof SelectedWayNode ? new SelectedWayNode(way, way.nodes.indexOf(this.selection[0] as Node)) : this.previous;
   }
 
   /** The way whose nodes were shown before. */
@@ -1240,6 +1281,71 @@ export class DragSelection extends ControllerState {
   /** Draw the selection in its place again. */
   override exitState(_newState: ControllerState): void {
     this.controller.endDrag();
+  }
+}
+
+/** Measuring the distance between two clicks (Potlatch 3 Measurement). */
+export class Measurement extends ControllerState {
+  private previous: ControllerState;
+  private start: { lat: number; lon: number } | null = null;
+
+  /** Measure, and then go back to `previous`. */
+  constructor(previous: ControllerState) {
+    super();
+    this.previous = previous;
+    this.selection = previous.selection;
+  }
+
+  /** Start with a click, and show the distance with another. */
+  override processMouseEvent(event: MapMouseEvent, _entity: Entity | null): ControllerState {
+    if (event.type === 'move') this.controller.map.redrawDrag();
+    if (event.type !== 'up') return this;
+    if (!this.start) {
+      this.start = { lat: event.lat, lon: event.lon };
+      return this;
+    }
+    this.controller.onAlert(`Distance ${Math.round(distance(this.start.lat, this.start.lon, event.lat, event.lon) * 10) / 10}m`);
+    return resume(this.previous);
+  }
+
+  /** Esc stops, which Potlatch 3 can't. A mouse button pressed then is not a click when released. */
+  override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
+    if (event.code !== 'Escape') return null;
+    this.controller.map.ignorePress();
+    return resume(this.previous);
+  }
+
+  /** Stop, and undo the last action. */
+  override undoEdit(): ControllerState {
+    this.controller.setState(resume(this.previous));
+    return this.controller.state.undoEdit();
+  }
+
+  /** Stop, and redo the last undone action. */
+  override redoEdit(): ControllerState {
+    this.controller.setState(resume(this.previous));
+    return this.controller.state.redoEdit();
+  }
+
+  /** The way whose nodes were shown before. */
+  override get shownWay(): Way | null {
+    return this.previous.shownWay;
+  }
+
+  /** Draw a dashed line from the start to the mouse. */
+  override drawDrag(ctx: CanvasRenderingContext2D): void {
+    if (!this.start) return;
+    const c = this.controller;
+    const { x, y } = c.map.toPoint(this.start.lat, this.start.lon);
+    ctx.save();
+    ctx.strokeStyle = '#ff0000';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(c.mouse.x, c.mouse.y);
+    ctx.stroke();
+    ctx.restore();
   }
 }
 

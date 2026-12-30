@@ -8,6 +8,7 @@ import { EditController } from '../src/edit/controller';
 import { circularise, quadrilateralise, simplify, straighten } from '../src/edit/shapes';
 import { DIFFERENT, EntityCollection } from '../src/osm/collection';
 import { Graph, Way, type Node, type Relation } from '../src/osm/model';
+import { RevertAction } from '../src/osm/revert';
 import type { Renderer } from '../src/render/renderer';
 
 /** Read a recorded OSM API response from test/fixtures. */
@@ -50,7 +51,7 @@ function controllerOf(g: Graph, undo: UndoStack): EditController {
   const renderer = { selection: {}, dragged: new Set(), dragOffset: { x: 0, y: 0 }, waysAt: () => [] } as unknown as Renderer;
   return new EditController(g, undo, renderer, {
     toLatLon: (x, y) => ({ lat: -y * 1e-5, lon: x * 1e-5 }), toPoint: (lat, lon) => ({ x: lon * 1e5, y: -lat * 1e5 }),
-    bounds: () => ({ west: -1, south: -1, east: 1, north: 1 }), isEditable: () => true, panTo: () => {}, redraw: () => {}, redrawDrag: () => {}
+    bounds: () => ({ west: -1, south: -1, east: 1, north: 1 }), isEditable: () => true, panTo: () => {}, redraw: () => {}, redrawDrag: () => {}, ignorePress: () => {}
   });
 }
 
@@ -1124,5 +1125,25 @@ describe('Undo and redo in any balanced order change nothing', () => {
     const outer = deadsea().relations.get(9351124)!.findMembersByRole('outer')[0].id;
     check((g, undo) => undo.addAction(new SplitWayAction(g.ways.get(outer)!, 100, createWay(g))), deadsea);
     check((g, undo) => g.ways.get(1455273971)!.remove(undo.addAction), load('jerusalem'));
+  });
+
+  it('returning a way, a point and a relation to the server version, with nodes that were not loaded', () => {
+    check((g, undo) => {
+      const way = g.ways.get(10)!;
+      addNode(g, undo, way, 0, 0.003);
+      way.setTag('highway', 'track', undo.addAction);
+      way.nodes[1].setLatLon(1, 1, undo.addAction);
+      g.nodes.get(5)!.remove(undo.addAction);
+      undo.addAction(new RevertAction(g, [
+        { type: 'node', id: 1, lat: 0, lon: 0, version: 1 },
+        { type: 'node', id: 2, lat: 0, lon: 0.001, version: 2 },
+        { type: 'node', id: 9, lat: 0, lon: 0.005, version: 1 },
+        { type: 'way', id: 10, version: 4, nodes: [9, 2, 1], tags: { highway: 'path' } },
+        { type: 'node', id: 5, lat: 0.001, lon: 0, version: 2, tags: { amenity: 'cafe' } },
+        { type: 'relation', id: 20, version: 1, tags: { type: 'route' }, members: [{ type: 'way', ref: 10, role: '' }, { type: 'node', ref: 5, role: 'stop' }] }
+      ]));
+      way.setTag('name', 'x', undo.addAction);
+      way.removeNodeByIndex(0, undo.addAction);
+    });
   });
 });
