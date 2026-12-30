@@ -3630,6 +3630,7 @@ try {
     check('a click on the id shows it too, or why it could not be downloaded', failure.includes(`History for node ${nodeIds[0]}`) && failure.includes('Couldn\'t download the history: OSM API 404') && asked.includes(`node/${nodeIds[0]}/history.json`), failure);
 
     await o.click('#help');
+    await o.waitForFunction(() => [...document.querySelectorAll('.hp-body img')].every(i => i.complete));
     const help = await ev(() => {
       const d = document.querySelector('dialog[open]');
       const body = d.querySelector('.hp-body');
