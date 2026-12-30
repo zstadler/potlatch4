@@ -24,6 +24,11 @@ export class UndoableAction {
   mergePrevious(_previous: UndoableAction): boolean {
     return false;
   }
+
+  /** Unmodified entities that stay loaded, so that they can be undone. */
+  keeps(): Entity[] {
+    return [];
+  }
 }
 
 /**
@@ -163,6 +168,11 @@ export class UndoStack {
   /** The action that the next redo repeats. */
   get nextRedo(): UndoableAction | null {
     return this.redoActions[this.redoActions.length - 1] ?? null;
+  }
+
+  /** Entities that the actions need to stay loaded. */
+  keeps(): Entity[] {
+    return [...this.undoActions, ...this.redoActions].flatMap(a => a.keeps());
   }
 
   /** Whether there is an action to undo. */

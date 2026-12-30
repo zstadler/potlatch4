@@ -6,7 +6,7 @@
  * Uses offline fixtures and recorded OSM API responses, so it needs no network. Exits non-zero on failure.
  * With COVERAGE set, records the coverage of the app's code in every page, saved to coverage/browser/raw.
  */
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import MCR from 'monocart-coverage-reports';
 import puppeteer from 'puppeteer-core';
 import { createServer } from 'vite';
@@ -1474,7 +1474,9 @@ try {
   await (await edControl('Oneway:')).click();
   const openWithIcon = await p.evaluate(() => !!document.querySelector('#sidebar .ed-dropdown img') && document.querySelectorAll('.ed-list img').length === 3);
   await p.keyboard.press('Escape');
+  const closedOnly = await p.evaluate(() => !document.querySelector('.ed-list, dialog[open]'));
   check('an open drop-down list and its button both show the icons', openWithIcon);
+  check('Esc closes the list, and does not ask to return the way to the server\'s version', closedOnly);
   await edChoose('Oneway:', 'Two way');
   check('choosing from a drop-down list sets the tag, and the list shows the choice with its icon', (await tagsOf('way', residential)).oneway === 'no'
     && await p.evaluate(() => !!document.querySelectorAll('#sidebar .ed-dropdown')[0].querySelector('img')) && (await edRows())[1] === 'Oneway: Two way', (await edRows())[1]);
@@ -1652,9 +1654,12 @@ try {
     window.p4.tagViewer.refresh();
     const key = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
     document.body.dispatchEvent(key);
-    return `${!!document.querySelector('.fm-menu')} ${key.defaultPrevented}`;
+    const menu = !!document.querySelector('.fm-menu');
+    const question = document.querySelector('dialog[open]');
+    question?.close();
+    return `${menu} ${question?.querySelector('.tv-title').textContent}`;
   });
-  check('redrawing the panel closes the menu, and Esc then reaches the map', fmRedrawn === 'false false', fmRedrawn);
+  check('redrawing the panel closes the menu, and Esc then reaches the map', fmRedrawn.startsWith('false Are you sure?'), fmRedrawn);
   await p.click('#sidebar .tv-feature-name');
   await p.click('#sidebar .tv-feature-name');
   const fmToggled = await p.$$eval('.fm-menu', m => m.length);
@@ -3504,6 +3509,186 @@ try {
     });
     check('the palette gives way to a selected object, and comes back scrolled as it was', scrolled.join() === '0,true,200', scrolled.join());
     await d.close();
+  }
+  {
+    const recorded = JSON.parse(readFileSync('test/fixtures/jerusalem.json', 'utf8')).elements;
+    const wayId = 4719645;
+    const nodeIds = recorded.find(e => e.type === 'way' && e.id === wayId).nodes;
+    const extra = { type: 'node', id: 999000001, lat: 31.777, lon: 35.2153, version: 1 };
+    const answers = { gone: [], racing: false, fail: false, old: false, history: false };
+    const json = (body, status = 200) => ({ status, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
+    const meta = (version, changeset, user) => ({ version, changeset, user, timestamp: `2026-0${version}-02T03:04:05Z` });
+    const { p: o, requests: asked } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165', (_request, url) => {
+      const path = url.pathname.replace('/api/0.6/', '');
+      const many = /^(node|way|relation)s\.json$/.exec(path)?.[1];
+      if (answers.fail && many) return json('Down', 500);
+      if (many) {
+        const list = url.searchParams.get(`${many}s`).split(',');
+        return json({ elements: list.map(ref => {
+          const [id, version] = ref.split('v').map(Number);
+          const e = id === extra.id ? extra : recorded.find(r => r.type === many && r.id === id);
+          const hidden = answers.gone.includes(id) || (answers.racing && many === 'node');
+          if (!hidden && !answers.history) return { ...e, ...(id === wayId && { nodes: [...nodeIds, extra.id] }), version: answers.old ? 0 : e.version };
+          return hidden ? { type: many, id, visible: false, ...meta(9, 9, 'c') } : { ...e, ...meta(version || (id === nodeIds[1] ? 2 : 1), version || id !== nodeIds[1] ? 1 : 2, 'b'), version: version || (id === nodeIds[1] ? 2 : 1) };
+        }) });
+      }
+      if (path === `way/${wayId}/history.json`) {
+        return json({ elements: [
+          { type: 'way', id: wayId, nodes: nodeIds, tags: { highway: 'path' }, ...meta(1, 1, 'A & <b>') },
+          { type: 'way', id: wayId, nodes: nodeIds, tags: { highway: 'residential' }, ...meta(3, 3, 'c') }
+        ] });
+      }
+      if (path === 'changesets.json') return json({ changesets: [{ id: 1, tags: { comment: 'First <i>' } }, { id: 3, tags: { comment: 'Road' } }] });
+      return undefined;
+    });
+    const ev = (f, ...args) => o.evaluate(f, ...args);
+    const tick = () => new Promise(r => setTimeout(r, 100));
+    const select = async (...list) => {
+      await ev(l => {
+        document.activeElement.blur();
+        const { controller, graph } = window.p4;
+        controller.select(l.map(([type, id]) => graph.entity(type, id)));
+      }, list);
+      await tick();
+    };
+    const status = () => o.$eval('#status', el => el.textContent);
+    const press = async k => {
+      await o.keyboard.press(k);
+      await tick();
+    };
+    const dialog = () => ev(() => document.querySelector('dialog[open]')?.innerText ?? null);
+    const answer = async label => {
+      await ev(l => [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent === l).click(), label);
+      await o.waitForFunction(() => document.getElementById('status').textContent !== 'Downloading...');
+      await tick();
+    };
+    /** The way's tags, first node position and modification, and the name of the last action. */
+    const now = () => ev(id => {
+      const { graph, undo, controller } = window.p4;
+      const w = graph.ways.get(id);
+      return [w.tags.highway, w.nodes[0].lat, w.modified, undo.lastAction?.name ?? null, controller.state.constructor.name].join();
+    }, wayId);
+    const before = await now();
+    await ev(id => {
+      const { graph, undo } = window.p4;
+      const w = graph.ways.get(id);
+      w.setTag('highway', 'track', undo.addAction);
+      w.nodes[0].setLatLon(w.nodes[0].lat + 0.0001, w.nodes[0].lon, undo.addAction);
+    }, wayId);
+    await select(['way', wayId]);
+    const edited = await now();
+    await press('Escape');
+    const question = await dialog();
+    const focused = await ev(() => document.activeElement.textContent);
+    await press('Escape');
+    const kept = [await dialog(), await now()];
+    await press('Escape');
+    await answer('Yes');
+    const reverted = await now();
+    await press('z');
+    const back = await now();
+    check('Esc asks before returning the selected way to the server\'s version, with Cancel as the default', question.includes('Are you sure?') && question.includes('Revert selected items to the last saved version, discarding your changes?')
+      && focused === 'Cancel' && kept[0] === null && kept[1] === edited, JSON.stringify([question, focused, kept]));
+    check('then the way and its nodes are as on the server, and one undo brings the changes back', reverted === before.replace(',,', ',Revert to server version,').replace('NoSelection', 'SelectedWay') && back === edited, JSON.stringify([before, edited, reverted, back]));
+    const attempt = async (change, ...list) => {
+      Object.assign(answers, { gone: [], racing: false, fail: false, old: false }, change);
+      await select(...list);
+      await press('Escape');
+      await answer('Yes');
+      return [await now(), await status()];
+    };
+    const outcomes = [
+      await attempt({ fail: true }, ['way', wayId]),
+      await attempt({ racing: true }, ['way', wayId]),
+      await attempt({ old: true }, ['way', wayId]),
+      await attempt({ gone: [wayId] }, ['way', wayId])
+    ];
+    const some = await attempt({ gone: [560665679] }, ['way', wayId], ['node', 560665679], ['node', 560675176]);
+    check('a failed download, or an object deleted on the server, leaves the changes and says so', outcomes.every(r => r[0] === edited)
+      && outcomes[0][1].startsWith('Couldn\'t revert: OSM API 500') && [1, 2].every(i => outcomes[i][1] === 'Couldn\'t revert: it was changed on the server at the same time') && outcomes[3][1] === 'Not reverted, since they were deleted on the server: 1', JSON.stringify(outcomes));
+    check('the other selected objects are still returned', some[0] === reverted.replace('SelectedWay', 'SelectedMultiple') && some[1] === 'Not reverted, since they were deleted on the server: 1', JSON.stringify(some));
+
+    Object.assign(answers, { gone: [], history: true });
+    await select(['way', wayId]);
+    await press('h');
+    await o.waitForSelector('.hd-body tbody tr');
+    const history = await ev(() => {
+      const d = document.querySelector('dialog[open]');
+      return { title: d.querySelector('.tv-title').innerText, rows: [...d.querySelectorAll('tbody tr')].map(tr => [...tr.cells].map(td => td.textContent)), links: [...d.querySelectorAll('a')].map(x => x.href) };
+    });
+    await o.screenshot({ path: 'screenshots/e2e-history.png' });
+    await answer('Close');
+    check('H shows the history of the way with the edits of its nodes, newest first', history.title.includes(`History for way ${wayId}`) && JSON.stringify(history.rows) === JSON.stringify([
+      ['3.1', '2026-03-02 03:04:05', 'Changed highway=residential', 'c', 'Road'], ['1.2', '2026-02-02 03:04:05', '(Node edit)', 'b', ''], ['1.1', '2026-01-02 03:04:05', 'Created; highway=path', 'A & <b>', 'First <i>']
+    ]) && await dialog() === null, JSON.stringify(history));
+    check('with links to the users and the page of the way', history.links.join() === `https://www.openstreetmap.org/user/c,https://www.openstreetmap.org/user/b,https://www.openstreetmap.org/user/A%20%26%20%3Cb%3E,https://www.openstreetmap.org/way/${wayId}`, history.links.join());
+    await select(['node', nodeIds[0]]);
+    await o.click('#sidebar .tv-id a');
+    await o.waitForFunction(() => document.querySelector('.hd-body')?.textContent.startsWith('Couldn\'t'));
+    const failure = await dialog();
+    await answer('Close');
+    check('a click on the id shows it too, or why it could not be downloaded', failure.includes(`History for node ${nodeIds[0]}`) && failure.includes('Couldn\'t download the history: OSM API 404') && asked.includes(`node/${nodeIds[0]}/history.json`), failure);
+
+    await select(['way', wayId]);
+    const map = await (await o.$('#map')).boundingBox();
+    const canvas = () => ev(() => {
+      const c = window.p4.view.dragCanvas;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let red = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] < 80 && d[i + 2] < 80 && d[i + 3] > 100) red++;
+      return red;
+    });
+    const unmeasured = await canvas();
+    await press('e');
+    const disabled = await ev(() => [...document.querySelectorAll('.tb-button')].every(x => x.disabled));
+    await o.mouse.click(map.x + 200, map.y + 200);
+    await o.mouse.move(map.x + 300, map.y + 200, { steps: 3 });
+    await tick();
+    const line = await canvas() - unmeasured;
+    await o.mouse.click(map.x + 300, map.y + 200);
+    await tick();
+    const metres = await ev(() => {
+      const { view } = window.p4;
+      const [a, c] = [[200, 200], [300, 200]].map(q => view.map.unproject(q));
+      return Math.abs(a.lng - c.lng) * Math.PI / 180 * 3958.75 * 1609 * Math.cos(a.lat * Math.PI / 180);
+    });
+    const measured = await status();
+    check('E measures the distance between two clicks with a dashed red line, and the way stays selected', disabled && line > 20 && Math.abs(Number(/Distance ([\d.]+)m$/.exec(measured)?.[1]) - metres) < 0.2
+      && (await now()).endsWith('SelectedWay') && await canvas() === unmeasured, `${measured}; ${metres}; ${line}; ${disabled}`);
+
+    await press('e');
+    await o.mouse.click(map.x + 200, map.y + 200);
+    await o.mouse.move(map.x + 300, map.y + 200);
+    await o.mouse.down();
+    await press('Escape');
+    await o.mouse.up();
+    await tick();
+    await press('e');
+    await press('Escape');
+    check('Esc stops measuring, and releasing the mouse button then is not a click', (await now()).endsWith('SelectedWay') && await status() === measured && await canvas() === unmeasured, `${await now()}; ${await status()}`);
+
+    const position = () => o.$eval('#position', el => (el.checkVisibility() ? el.textContent : null));
+    const hidden = await position();
+    await o.click('#options');
+    await o.click('#show-position');
+    await o.click('#options');
+    await o.mouse.move(map.x + 250, map.y + 250);
+    await tick();
+    const shown = await position();
+    const place = await ev(() => {
+      const { lng, lat } = window.p4.view.map.unproject([250, 250]);
+      return `${lng.toFixed(5)}\n${lat.toFixed(5)}`;
+    });
+    const corner = await o.$eval('#position', el => [el.getBoundingClientRect().x, el.getBoundingClientRect().y]);
+    const stored = await ev(() => localStorage.getItem('potlatch4.position'));
+    await keepCoverage(o);
+    await o.reload();
+    await o.waitForFunction(() => window.p4);
+    await ev(() => window.p4.ready());
+    const again = await o.$eval('#show-position', el => el.checked) && await o.$eval('#position', el => el.checkVisibility());
+    await ev(() => localStorage.removeItem('potlatch4.position'));
+    check('Options shows the longitude and latitude of the mouse in the corner of the map, and remembers it', hidden === null && shown === place && corner.join() === `${map.x},${map.y}` && stored === 'true' && again, JSON.stringify([hidden, shown, place, stored, again]));
+    await o.close();
   }
   /** The whole text of a page opened after `init` runs in it. */
   const startupMessage = async init => {

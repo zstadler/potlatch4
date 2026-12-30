@@ -2,15 +2,16 @@ import { EditController, NoSelection } from './edit/controller';
 import { apiKeyName, availableBackgrounds, BACKGROUNDS, defaultApiKey, INDEX_IDS, INDEX_URL, parseIndex, setApiKey, storedApiKey, type Background } from './map/backgrounds';
 import { MapView, ZOOM_OFFSET } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
-import { fetchEntity, fetchMap, SERVERS, type BBox } from './osm/api';
+import { fetchEntity, fetchMany, fetchMap, SERVERS, type BBox } from './osm/api';
 import { logout, storedToken } from './osm/auth';
 import { UndoStack } from './osm/actions';
 import { Box, FetchSet } from './osm/fetchset';
-import { Entity, Graph, Node, Relation, Way } from './osm/model';
+import { Entity, Graph, Node, Relation, Way, type JsonElement } from './osm/model';
 import { Uploader } from './osm/save';
 import { loadMapFeatures } from './presets/mapfeatures';
 import { Renderer } from './render/renderer';
-import { AFAR_STORE, SaveManager } from './ui/savedialog';
+import { showHistory } from './ui/historydialog';
+import { AFAR_STORE, ask, SaveManager } from './ui/savedialog';
 import { SaveReminder } from './ui/savereminder';
 import { TagViewer } from './ui/tagviewer';
 import { Toolbox } from './ui/toolbox';
@@ -44,6 +45,8 @@ const SERVER_STORE = 'potlatch4.server';
 /** Where the simplify accuracy is kept, as Potlatch 3 keeps simplify_tolerance, in steps of this many degrees. */
 const SIMPLIFY_STORE = 'potlatch4.simplify';
 const SIMPLIFY_STEP = 0.00001;
+/** Where it is kept whether the mouse position is shown. */
+const POSITION_STORE = 'potlatch4.position';
 const params = new URLSearchParams(location.search);
 const hashParams = new URLSearchParams(location.hash.slice(1));
 /** iD and openstreetmap.org keep the view in the address as #map=zoom/lat/lon. */
@@ -165,7 +168,7 @@ async function loadData(): Promise<void> {
   const views = viewBoxes().map(b => Box.fromBbox(b.west, b.south, b.east, b.north));
   if (graph.ways.size > MAX_WAYS) {
     const sel = renderer.selection.selected;
-    const keep = new Set<Entity>(sel ? [sel] : []);
+    const keep = new Set<Entity>([...(sel ? [sel] : []), ...undo.keeps()]);
     for (const id of completed) {
       const ways = memberWays(graph.relations.get(id)!);
       if (ways.some(w => overlaps(w, viewBoxes()))) for (const w of ways) keep.add(w);
@@ -226,6 +229,28 @@ async function loadEntity(type: 'node' | 'way' | 'relation', id: number): Promis
     pending--;
   }
   dataStatus();
+}
+
+/** Ask, and return objects to the server's version, except those deleted there (Potlatch 3 ControllerState.revertSelection). */
+async function revert(entities: Entity[]): Promise<void> {
+  const { answer } = await ask('Are you sure?', 'Revert selected items to the last saved version, discarding your changes?', ['Yes', 'Cancel']);
+  if (answer !== 'Yes') return;
+  status('Downloading...');
+  try {
+    const current: JsonElement[] = [];
+    for (const type of ['node', 'way', 'relation'] as const) current.push(...await fetchMany<JsonElement>(type, entities.filter(e => e.type === type).map(e => e.id), server.api));
+    const there = current.filter(e => e.visible !== false);
+    const has = new Set(there.map(e => `${e.type}${e.id}`));
+    const refs = new Set(there.flatMap(e => (e.nodes ?? []).filter(id => !has.has(`node${id}`))));
+    const nodes = await fetchMany<JsonElement>('node', [...refs], server.api);
+    const elements = [...nodes, ...there];
+    // A node may be deleted after its way is downloaded, and changes may be saved during the download.
+    if (elements.some(e => e.visible === false || e.version! < (graph.entity(e.type, e.id)?.version ?? 0))) throw new Error('it was changed on the server at the same time');
+    if (there.length > 0) controller.revert(entities.filter(e => has.has(`${e.type}${e.id}`)), elements);
+    status(there.length < current.length ? `Not reverted, since they were deleted on the server: ${current.length - there.length}` : '');
+  } catch (e) {
+    status(`Couldn't revert: ${(e as Error).message}`);
+  }
 }
 
 /** Nodes that make up an entity, for zooming to it. */
@@ -371,11 +396,14 @@ const controller = new EditController(graph, undo, renderer, {
   isEditable: () => view.zoom >= MIN_DATA_ZOOM,
   panTo: (lat, lon) => view.map.panTo([lon, lat]),
   redraw: () => view.redraw(),
-  redrawDrag: () => view.redrawDrag()
+  redrawDrag: () => view.redrawDrag(),
+  ignorePress: () => view.ignorePress()
 });
 const tagViewer = new TagViewer(sidebar, undo, graph);
 tagViewer.onSelect = sel => controller.select(sel);
 tagViewer.loadRelation = id => loadEntity('relation', id);
+tagViewer.onHistory = entity => controller.onHistory(entity);
+tagViewer.web = server.web;
 tagViewer.onShowTurns = (from, to) => {
   renderer.selection.restrictFrom = from;
   renderer.selection.restrictTo = to;
@@ -393,6 +421,19 @@ const toolboxBox = document.getElementById('show-toolbox') as HTMLInputElement;
 const toolbox = new Toolbox(document.getElementById('map')!, controller, visible => { toolboxBox.checked = visible; });
 toolboxBox.checked = !toolbox.element.hidden;
 toolboxBox.onchange = () => toolbox.show(toolboxBox.checked);
+const positionBox = document.getElementById('show-position') as HTMLInputElement;
+const position = document.getElementById('position')!;
+view.map.getContainer().append(position);
+const showPosition = (show: boolean) => {
+  positionBox.checked = show;
+  position.hidden = !show;
+};
+showPosition(localStorage.getItem(POSITION_STORE) === 'true');
+positionBox.onchange = () => {
+  localStorage.setItem(POSITION_STORE, String(positionBox.checked));
+  showPosition(positionBox.checked);
+};
+view.map.on('mousemove', e => { position.textContent = `${e.lngLat.wrap().lng.toFixed(5)}\n${e.lngLat.lat.toFixed(5)}`; });
 const simplifySlider = document.getElementById('simplify') as HTMLInputElement;
 simplifySlider.value = localStorage.getItem(SIMPLIFY_STORE) ?? '5';
 controller.simplifyTolerance = Number(simplifySlider.value) * SIMPLIFY_STEP;
@@ -406,6 +447,8 @@ controller.onSelectionChange = sel => {
   updateHash();
 };
 controller.onAlert = status;
+controller.onRevert = revert;
+controller.onHistory = entity => { showHistory(entity, server); };
 const saveManager = new SaveManager({
   server: () => server,
   uploader: () => uploader,

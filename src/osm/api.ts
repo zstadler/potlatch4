@@ -38,6 +38,25 @@ export async function apiRequest(server: Server, token: string, method: string, 
   return text;
 }
 
+/** Objects asked for at once, which keeps the address under the server's limit of about 8,000 characters. */
+const MAX_OBJECTS = 500;
+
+/** Fetch JSON from the API, failing with an `ApiError` unless it succeeds. */
+export async function fetchJSON<T>(path: string, apiUrl: string): Promise<T> {
+  const response = await fetch(`${apiUrl}${path}`);
+  if (!response.ok) throw new ApiError(response.status, `OSM API ${response.status}: ${await response.text()}`);
+  return response.json();
+}
+
+/** Fetch the current versions of objects of a type, also of deleted ones, which are not `visible`. */
+export async function fetchMany<T>(type: 'node' | 'way' | 'relation', ids: number[], apiUrl: string): Promise<T[]> {
+  const elements: T[] = [];
+  for (let i = 0; i < ids.length; i += MAX_OBJECTS) {
+    elements.push(...(await fetchJSON<{ elements: T[] }>(`${type}s.json?${type}s=${ids.slice(i, i + MAX_OBJECTS)}`, apiUrl)).elements);
+  }
+  return elements;
+}
+
 export interface BBox {
   west: number;
   south: number;
