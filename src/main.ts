@@ -687,11 +687,12 @@ window.addEventListener('hashchange', async () => {
   if (key(entities) !== key(controller.state.selection)) controller.select(entities);
 });
 
-/** Test hook: resolves when the stylesheet and data are loaded and the map is idle. */
+/** Test hook: resolves when the stylesheet, data and pictures are loaded and the map is idle. */
 (window as unknown as { p4: unknown }).p4 = {
   view, graph, renderer, undo, controller, tagViewer, uploader, saveManager, toolbox, layers,
   ready: () => ready.then(() => new Promise<void>(resolve => {
-    const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && view.drawn ? resolve() : setTimeout(check, 100));
+    const pictures = () => [...document.images, ...[renderer, ...layers.list.map(l => l.renderer)].flatMap(r => [...r.images.values()])];
+    const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && pictures().every(p => p.complete) && view.drawn ? resolve() : setTimeout(check, 100));
     check();
   }))
 };

@@ -1420,7 +1420,8 @@ try {
   const advanced = await p.evaluate(() => ({ grid: !!document.querySelector('#sidebar .tv-grid'), tab: document.querySelector('#sidebar .tv-bar .current')?.textContent }));
   check('T switches to the Simple tab and back to Advanced, as in Potlatch 3', simple.help && !simple.grid && simple.tab === 'Simple' && advanced.grid && advanced.tab === 'Advanced', JSON.stringify({ simple, advanced }));
   /** The Simple tab's feature header. */
-  const header = () => p.evaluate(() => {
+  const header = () => p.evaluate(async () => {
+    await window.p4.ready();
     const h = document.querySelector('#sidebar .tv-feature');
     const icon = h?.querySelector('.tv-feature-icon img');
     const help = h?.querySelector('.tv-feature-help');
@@ -1638,6 +1639,7 @@ try {
   await p.evaluate(w => window.p4.graph.ways.get(w).setTag('highway', 'track', window.p4.undo.addAction), fresh4);
   await tick();
   await (await edControl('Track type:')).click();
+  await p.evaluate(() => window.p4.ready());
   const grades = await p.evaluate(() => [...document.querySelectorAll('.ed-list .ed-option')].map(o => `${o.textContent} ${o.querySelector('img')?.naturalWidth ?? 0}`));
   await p.keyboard.press('Escape');
   check('tracks have a track type on the Basic page, with a picture of each grade', grades.join('|') === 'Grade 1: solid 50|Grade 2: mostly solid 50|Grade 3: mixed 50|Grade 4: mostly soft 50|Grade 5: soft 50|Unset 0', grades.join('|'));
@@ -3186,6 +3188,7 @@ try {
     await tab('Transport');
     const buses = await routes('Bus Route');
     const refs = buses.map(b => parseInt(b.text.replace(/\D+/, ''), 10));
+    await ev(() => window.p4.ready());
     const drawn = await ev(() => [...document.querySelectorAll('.ed-route img')].every(i => i.complete && i.naturalWidth > 0));
     check('a street lists its bus routes on the Transport and Basic pages, by number, with icon and direction', buses.length === 15 && JSON.stringify(basic) === JSON.stringify(buses) && drawn
       && refs.join() === [...refs].sort((a, b) => a - b).join() && buses.every(b => b.role === '' && b.roles === '>> << <>'), JSON.stringify(buses));
@@ -3903,7 +3906,7 @@ try {
     await quiet();
     await ev(() => window.p4.view.jumpTo(31.9, 35.2165, 18));
     await quiet();
-    const flat = await rowShown(v => edge(v) > 0);
+    const flat = await rowShown(v => v[edge(v) - 1] === 100 && v[edge(v)] === 150);
     await o.click('#sharpen-background');
     await o.click('#dim');
     await tick();
@@ -4099,7 +4102,8 @@ try {
     await tick(1, 0);
     await opened();
     const again = await painted(31.7778, 35.2178);
-    check('a layer can be hidden and shown', one.count > 0 && one.count < both.count && one.colour === '0,0,0,0' && none.count === 0 && again.count === both.count, JSON.stringify([both, one, none, again]));
+    // Chrome smooths lines differently once the pixels of a canvas have been read, so the counts are only close.
+    check('a layer can be hidden and shown', one.count > 0 && one.count < both.count && one.colour === '0,0,0,0' && none.count === 0 && Math.abs(again.count - both.count) < both.count / 50, JSON.stringify([both, one, none, again]));
 
     const rename = async name => {
       await ev(n => {
