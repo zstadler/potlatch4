@@ -1,6 +1,8 @@
 import { LngLat } from 'maplibre-gl';
 import { EditController, NoSelection } from './edit/controller';
 import { apiKeyName, availableBackgrounds, BACKGROUNDS, defaultApiKey, INDEX_IDS, INDEX_URL, ownBackgrounds, parseIndex, setApiKey, setOwnBackgrounds, storedApiKey, type Background } from './map/backgrounds';
+import { ApplyChangesAction, download, findProblems, realChanges, type Change, type Problem } from './layers/changes';
+import { extent, Layers } from './layers/layers';
 import { MapView, ZOOM_OFFSET } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
 import { fetchEntity, fetchMany, fetchMap, SERVERS, type BBox } from './osm/api';
@@ -14,6 +16,7 @@ import { Renderer } from './render/renderer';
 import { editBackgrounds } from './ui/backgroundsdialog';
 import { showHelp } from './ui/helpdialog';
 import { showHistory } from './ui/historydialog';
+import { showLayers } from './ui/layersdialog';
 import { AFAR_STORE, ask, SaveManager } from './ui/savedialog';
 import { SaveReminder } from './ui/savereminder';
 import { TagViewer } from './ui/tagviewer';
@@ -27,6 +30,13 @@ const STYLESHEETS = [
   { name: 'Network', url: 'stylesheets/network.css' },
   { name: 'OpenCycleMap', url: 'stylesheets/opencyclemap.css' }
 ];
+/** Stylesheets for layers: also the one for GPS tracks, with which Potlatch 3 does not style the main data layer. */
+const LAYER_STYLESHEETS = [...STYLESHEETS, { name: 'GPS', url: 'stylesheets/gpx.css' }];
+/** How layers show the objects that their files delete, whatever their stylesheet. */
+const DELETED_CSS = `
+way :deleted { z-index: 11; width: 3; color: red; dashes: 6,4; casing-width: 0; fill-opacity: 0; }
+node :deleted { z-index: 11; icon-image: square; icon-width: 9; color: red; casing-color: white; casing-width: 1; }
+`;
 /** Potlatch 3 loads data from zoom 15 (Map.MINSCALE_DATA). */
 const MIN_DATA_ZOOM = 15;
 /** The OSM API refuses map calls over 0.25 square degrees. */
@@ -146,13 +156,18 @@ async function fetchText(url: string): Promise<string> {
   return response.text();
 }
 
+/** Load a stylesheet with those it includes, followed by more rules. */
+async function loadRuleset(url: string, more = ''): Promise<RuleSet> {
+  const css = await loadNestedCSS(url, fetchText) + more;
+  const ruleset = new RuleSet();
+  ruleset.parse(css);
+  return ruleset;
+}
+
 /** Load and apply a stylesheet. On failure the previous stylesheet stays and the status bar says why. */
 async function loadStylesheet(url: string): Promise<void> {
   try {
-    const css = await loadNestedCSS(url, fetchText);
-    const rs = new RuleSet();
-    rs.parse(css);
-    renderer.setRuleset(rs);
+    renderer.setRuleset(await loadRuleset(url));
     styleError = '';
     view.redraw();
   } catch (e) {
@@ -369,6 +384,28 @@ document.getElementById('my-backgrounds')!.onclick = () => editBackgrounds(ownBa
   if (wanted.id !== background.id || wanted.url !== background.url) return setBackground(wanted);
   background = wanted;
   listBackgrounds();
+});
+const layers = new Layers(url => loadRuleset(url, DELETED_CSS), () => {
+  view.layers = layers.list.filter(l => l.visible).map(l => l.renderer).reverse();
+  view.redrawLayers();
+});
+/** Apply changes from a file, unless there are problems, and return those, or what was applied and its nodes. */
+async function applyChanges(changes: Change[], progress: (left: number) => void): Promise<{ problems: Problem[]; applied: Change[]; nodes: Node[] }> {
+  const current = await download(changes, server.api, progress);
+  const problems = findProblems(changes, current, graph);
+  const applied = problems.length > 0 ? [] : realChanges(changes, current);
+  if (applied.length === 0) return { problems, applied, nodes: [] };
+  const action = new ApplyChangesAction(graph, applied, current);
+  controller.setState(new NoSelection());
+  undo.addAction(action);
+  renderer.invalidate();
+  return { problems, applied, nodes: action.nodes };
+}
+document.getElementById('vector-file')!.onclick = () => showLayers(layers, LAYER_STYLESHEETS, {
+  tolerance: () => controller.simplifyTolerance,
+  show: nodes => view.fitBounds(extent(nodes), 20, 20 - ZOOM_OFFSET),
+  apply: applyChanges,
+  address: e => `${server.web}/${e.type}/${e.id}`
 });
 view.onStyleError(() => {
   const failed = background;
@@ -652,7 +689,7 @@ window.addEventListener('hashchange', async () => {
 
 /** Test hook: resolves when the stylesheet and data are loaded and the map is idle. */
 (window as unknown as { p4: unknown }).p4 = {
-  view, graph, renderer, undo, controller, tagViewer, uploader, saveManager, toolbox,
+  view, graph, renderer, undo, controller, tagViewer, uploader, saveManager, toolbox, layers,
   ready: () => ready.then(() => new Promise<void>(resolve => {
     const check = () => (pending === 0 && view.map.loaded() && view.map.areTilesLoaded() && view.drawn ? resolve() : setTimeout(check, 100));
     check();

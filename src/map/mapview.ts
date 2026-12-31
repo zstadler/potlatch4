@@ -28,6 +28,11 @@ export class MapView {
   drawDrag!: (ctx: CanvasRenderingContext2D) => void;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  /** The canvas of the layers below the data, which `D` does not dim. */
+  private layerCanvas: HTMLCanvasElement;
+  private layersDirty = false;
+  /** Renderers of the layers to show below the data, the lowest one first. */
+  layers: Renderer[] = [];
   private dragCanvas: HTMLCanvasElement;
   private dragCtx: CanvasRenderingContext2D;
   private dragPending = false;
@@ -66,6 +71,9 @@ export class MapView {
     this.map.addControl(new ScaleControl());
     this.map.addControl(new AttributionControl({ compact: false, customAttribution: 'Data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>' }));
 
+    this.layerCanvas = document.createElement('canvas');
+    this.layerCanvas.className = 'p4-overlay';
+    this.map.getCanvasContainer().appendChild(this.layerCanvas);
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'p4-overlay';
     this.map.getCanvasContainer().appendChild(this.canvas);
@@ -309,6 +317,12 @@ export class MapView {
     this.map.triggerRepaint();
   }
 
+  /** Request a redraw of the layers below the data on the next frame. */
+  redrawLayers(): void {
+    this.layersDirty = true;
+    this.map.triggerRepaint();
+  }
+
   /** Redraw the layer above the data on the next frame. */
   redrawDrag(): void {
     if (this.dragPending) return;
@@ -351,7 +365,7 @@ export class MapView {
 
   /** Whether the overlay has been drawn since the last redraw request. */
   get drawn(): boolean {
-    return !this.dirty;
+    return !this.dirty && !this.layersDirty;
   }
 
   /** The current screen transform. */
@@ -380,13 +394,28 @@ export class MapView {
   private drawIfChanged(): void {
     const v = this.view();
     const key = `${v.width}x${v.height}@${v.centerX.toFixed(12)},${v.centerY.toFixed(12)},${v.worldSize}`;
+    if (this.layersDirty || key !== this.lastViewKey) this.drawLayers(v);
     if (!this.dirty && key === this.lastViewKey) return;
     this.lastViewKey = key;
     this.dirty = false;
     const dpr = window.devicePixelRatio;
     this.sizeCanvas(this.canvas, v.width, v.height, dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.ctx.clearRect(0, 0, v.width, v.height);
     this.renderer.draw(this.ctx, v);
     this.paintDrag();
+  }
+
+  /** Draw the layers below the data. */
+  private drawLayers(v: View): void {
+    this.layersDirty = false;
+    this.layerCanvas.hidden = this.layers.length === 0;
+    if (this.layerCanvas.hidden) return;
+    const dpr = window.devicePixelRatio;
+    this.sizeCanvas(this.layerCanvas, v.width, v.height, dpr);
+    const ctx = this.layerCanvas.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, v.width, v.height);
+    for (const layer of this.layers) layer.draw(ctx, v);
   }
 }

@@ -2,7 +2,7 @@ import { UndoableAction } from './actions';
 import { Node, Relation, Way, type Entity, type Graph, type JsonElement, type Member, type Tags } from './model';
 
 /** What an entity is at one moment. `list` holds a way's nodes or a relation's members. */
-interface State {
+export interface State {
   entity: Entity;
   tags: Tags;
   version: number;
@@ -88,14 +88,14 @@ export class RevertAction extends UndoableAction {
 }
 
 /** Record what an entity is. */
-function stateOf(entity: Entity): State {
+export function stateOf(entity: Entity): State {
   const { lat, lon } = entity as Node;
   const list = entity instanceof Way ? entity.nodes : entity instanceof Relation ? entity.members : [];
   return { entity, tags: { ...entity.tags }, version: entity.version, modified: entity.modified, deleted: entity.deleted, lat, lon, list: list.slice() };
 }
 
 /** Make an entity what it was. Its list stays the same array, which other actions on the undo stack change. */
-function restore({ entity, tags, version, modified, deleted, lat, lon, list }: State): void {
+export function restore({ entity, tags, version, modified, deleted, lat, lon, list }: State): void {
   Object.assign(entity, { tags: { ...tags }, version, modified, deleted });
   if (entity instanceof Node) {
     entity.lat = lat;

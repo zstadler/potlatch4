@@ -6,7 +6,9 @@
  * Uses offline fixtures and recorded OSM API responses, so it needs no network. Exits non-zero on failure.
  * With COVERAGE set, records the coverage of the app's code in every page, saved to coverage/browser/raw.
  */
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import MCR from 'monocart-coverage-reports';
 import puppeteer from 'puppeteer-core';
@@ -3768,6 +3770,15 @@ try {
     };
     /** Where the background changes from dark to light. */
     const edge = values => values.findIndex((v, i) => i > 0 && values[i - 1] < 125 && v >= 125);
+    /** The values that the user sees, once they pass `test`: a screenshot can catch the page before it is drawn. */
+    const rowShown = async test => {
+      let values = await row(true);
+      for (let i = 0; i < 20 && !test(values); i++) {
+        await tick();
+        values = await row(true);
+      }
+      return values;
+    };
     const menu = () => o.$$eval('#background option', options => options.map(x => x.textContent));
     const dialog = () => ev(() => document.querySelector('dialog[open]')?.innerText ?? null);
     const editList = async () => {
@@ -3892,14 +3903,14 @@ try {
     await quiet();
     await ev(() => window.p4.view.jumpTo(31.9, 35.2165, 18));
     await quiet();
-    const flat = await row(true);
+    const flat = await rowShown(v => edge(v) > 0);
     await o.click('#sharpen-background');
     await o.click('#dim');
     await tick();
     const stored = await ev(() => [localStorage.getItem('potlatch4.sharpen'), localStorage.getItem('potlatch4.dim')].join());
     await o.click('#dim');
     await tick();
-    const sharp = await row(true);
+    const sharp = await rowShown(v => edge(v) > 0 && v[edge(v)] > 190);
     const e = edge(flat);
     check('Sharpen raises the contrast at an edge, and leaves plain areas', flat[e - 1] === 100 && flat[e] === 150 && sharp[e - 1] < 60 && sharp[e] > 190 && sharp[e - 20] === 100 && sharp[e + 20] === 150, `${flat.slice(e - 2, e + 2)}; ${sharp.slice(e - 2, e + 2)}; ${sharp[e - 20]}; ${sharp[e + 20]}`);
     await keepCoverage(o);
@@ -3998,6 +4009,334 @@ try {
     await o.click('#options');
     check('opening a panel closes the other', panels === 'background-panel true,options-panel false', panels);
     await ev(() => { for (const k of ['sharpen', 'dim', 'background', 'backgrounds']) localStorage.removeItem(`potlatch4.${k}`); });
+    await o.close();
+  }
+  {
+    const answers = {
+      '/walk.gpx': { status: 200, body: readFileSync(new URL('../test/fixtures/walk.gpx', import.meta.url), 'utf8') },
+      '/%D7%A9.osm': { status: 200, body: '<osm><node id="1" lat="31.7771" lon="35.2166"><tag k="amenity" v="cafe"/></node></osm>' },
+      '/%zz': { status: 200, body: '<gpx><wpt lat="1" lon="2"/></gpx>' },
+      '/': { status: 200, body: '<gpx><wpt lat="1" lon="2"/></gpx>' },
+      '/broken.kml': { status: 200, body: '<kml>' },
+      '/large.gpx': { status: 200, body: `<gpx><wpt lat="1" lon="2"/>${' '.repeat(50e6)}</gpx>` },
+      '/slow.gpx': { status: 404, body: '', delay: 1000 },
+      '/missing.gpx': { status: 404, body: '' }
+    };
+    const { p: o, requests } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165', async (_request, url) => {
+      if (url.hostname !== 'files.test') return undefined;
+      const { delay = 0, ...answer } = answers[url.pathname] ?? { status: 0 };
+      await new Promise(r => setTimeout(r, delay));
+      if (!answer.status) return 'abort';
+      return { headers: { 'Access-Control-Allow-Origin': '*' }, ...answer };
+    });
+    const ev = (f, ...args) => o.evaluate(f, ...args);
+    /** Wait until no file is being opened, and return the message of the dialog. */
+    const opened = async () => {
+      await o.waitForFunction(() => !document.querySelector('.ly-dialog .bd-message')?.textContent.startsWith('Opening'));
+      await ev(() => window.p4.ready());
+      return ev(() => document.querySelector('.ly-dialog .bd-message')?.textContent);
+    };
+    const button = label => ev(l => [...document.querySelectorAll('dialog button, dialog a')].findLast(x => x.textContent === l).click(), label);
+    const fetchFile = async url => {
+      await ev(u => { document.querySelector('.ly-open input[type=text]').value = u; }, url);
+      await button('Fetch');
+    };
+    /** The layers in the dialog: whether shown, name, style and address. */
+    const rows = () => ev(() => [...document.querySelectorAll('.ly-dialog tbody tr')].map(tr => {
+      const [show, name] = tr.querySelectorAll('input');
+      return [show.checked, name.value, tr.querySelector('select').selectedOptions[0].text, name.title].join();
+    }));
+    /** How many pixels of the layers are drawn, and the colour of the one at a place. */
+    const painted = (lat, lon) => ev(([y, x]) => {
+      const { layerCanvas: c, view } = { layerCanvas: window.p4.view.layerCanvas, view: window.p4.view };
+      if (c.hidden) return { count: 0, colour: '' };
+      const ctx = c.getContext('2d');
+      const at = view.toPoint(y, x);
+      const { data } = ctx.getImageData(0, 0, c.width, c.height);
+      return { count: data.filter((v, i) => i % 4 === 3 && v > 0).length, colour: [...ctx.getImageData(at.x, at.y, 1, 1).data].join() };
+    }, [lat, lon]);
+    const main = () => ev(() => window.p4.view.canvas.toDataURL());
+    await ev(() => {
+      const { fetch } = window;
+      window.fetch = (url, ...rest) => (url === 'stylesheets/wireframe.css' ? Promise.resolve(new Response('', { status: 404 })) : fetch(url, ...rest));
+    });
+    const before = await main();
+    const start = await ev(() => [window.p4.view.center(), window.p4.view.map.getZoom()]);
+    const sizes = () => ev(() => [window.p4.graph.nodes.size, window.p4.graph.ways.size, document.getElementById('save').disabled].join());
+    const [size0, asked] = [await sizes(), requests.length];
+    await o.click('#background-options');
+    await o.click('#vector-file');
+    const empty = await ev(() => [document.querySelector('.ly-dialog .tv-help').checkVisibility(), document.querySelector('.ly-dialog table').checkVisibility()].join());
+    const chooser = o.waitForFileChooser();
+    await button('Open...');
+    await (await chooser).accept(['test/fixtures/walk.gpx', 'test/fixtures/plan.osm'].map(f => new URL(`../${f}`, import.meta.url).pathname));
+    await o.waitForFunction(() => document.querySelectorAll('.ly-dialog tbody tr').length === 2);
+    const [message, listed] = [await opened(), await rows()];
+    /** Whether the map shows the layers from one place in the list to another, as large as they fit. */
+    const fits = (from, to) => ev(([i, j]) => {
+      const { view, layers } = window.p4;
+      const at = layers.list.slice(i, j).flatMap(l => [...l.renderer.graph.nodes.values()]).map(n => view.toPoint(n.lat, n.lon));
+      const [x, y] = [at.map(p => p.x), at.map(p => p.y)];
+      const { width, height } = view.view();
+      const margins = [Math.min(...x), Math.min(...y), width - Math.max(...x), height - Math.max(...y)];
+      return Math.min(...margins) > 19 && (Math.min(...margins) < 21 || view.map.getZoom() > 18.9);
+    }, [from, to]);
+    const moved = await fits(0, 2);
+    await ev(([{ lat, lon }, zoom]) => window.p4.view.jumpTo(lat, lon, zoom), start);
+    await ev(() => window.p4.ready());
+    const both = await painted(31.7778, 35.2178);
+    check('Vector file opens files from the computer as layers', empty === 'true,false' && message === '' && listed.join('|') === 'true,walk.gpx,GPS,|true,plan.osm,Potlatch,' && both.count > 1000 && both.colour !== '0,0,0,0', JSON.stringify([empty, message, listed, both]));
+    check('layers leave the OSM data as it is, with nothing to save', await main() === before && await sizes() === size0 && requests.length === asked, `${size0}; ${await sizes()}`);
+
+    const tick = (n, i) => ev(([row, k]) => document.querySelectorAll('.ly-dialog tbody tr')[row].querySelectorAll('input')[k].click(), [n, i]);
+    await tick(1, 0);
+    await opened();
+    const one = await painted(31.7778, 35.2178);
+    await tick(0, 0);
+    await opened();
+    const none = await painted(31.7778, 35.2178);
+    await tick(0, 0);
+    await tick(1, 0);
+    await opened();
+    const again = await painted(31.7778, 35.2178);
+    check('a layer can be hidden and shown', one.count > 0 && one.count < both.count && one.colour === '0,0,0,0' && none.count === 0 && again.count === both.count, JSON.stringify([both, one, none, again]));
+
+    const rename = async name => {
+      await ev(n => {
+        const input = document.querySelectorAll('.ly-dialog tbody tr')[1].querySelectorAll('input')[1];
+        input.value = n;
+        input.dispatchEvent(new Event('change'));
+      }, name);
+      return (await rows())[1].split(',')[1];
+    };
+    const names = [await rename('walk.gpx'), await rename(' Plan ')];
+    const restyle = async url => {
+      await ev(u => {
+        const select = document.querySelectorAll('.ly-dialog tbody tr')[1].querySelector('select');
+        select.value = u;
+        select.dispatchEvent(new Event('change'));
+      }, url);
+      await new Promise(r => setTimeout(r, 500));
+      return `${(await rows())[1].split(',')[2]} ${await opened()}`;
+    };
+    const styles = [await restyle('stylesheets/gpx.css'), await restyle('stylesheets/wireframe.css')];
+    const restyled = await painted(31.7778, 35.2178);
+    check('a layer can be renamed to a name that is not used, and drawn with another stylesheet', names.join() === 'plan.osm,Plan' && styles.join('|') === 'GPS |GPS Stylesheet failed to load: stylesheets/wireframe.css: HTTP 404' && restyled.colour === '0,0,0,0' && restyled.count > 0, JSON.stringify([names, styles, restyled]));
+
+    const messages = [];
+    for (const url of ['files.test/walk.gpx', 'ftp://files.test/a.gpx', 'https://files.test/missing.gpx', 'https://files.test/blocked.gpx', 'https://files.test/broken.kml']) {
+      await fetchFile(url);
+      messages.push(await opened());
+    }
+    check('files that cannot be opened say why', messages.join('|') === ['The URL should start with http:// or https://', 'The URL should start with http:// or https://', 'missing.gpx: It could not be loaded: HTTP 404', 'blocked.gpx: It could not be loaded. Its server may not allow web pages to use it', 'broken.kml: It is not a GPX, KML or OSM file, or is broken'].join('|') && (await rows()).length === 2, messages.join('|'));
+    for (const url of ['https://files.test/walk.gpx?a=1', 'https://files.test/%D7%A9.osm', 'https://files.test/%zz', 'https://files.test/']) {
+      await fetchFile(url);
+      await opened();
+    }
+    const fetched = (await rows()).slice(2);
+    const last = await ev(() => window.p4.view.center());
+    check('the map moves to the files that are opened', moved && Math.abs(last.lat - 1) < 1e-6 && Math.abs(last.lon - 2) < 1e-6, JSON.stringify([moved, last]));
+    check('a file is opened from a URL, named after the file', fetched.join('|') === 'true,walk.gpx (2),GPS,https://files.test/walk.gpx?a=1|true,ש.osm,Potlatch,https://files.test/%D7%A9.osm|true,%zz,GPS,https://files.test/%zz|true,https://files.test/,GPS,https://files.test/', fetched.join('|'));
+
+    await o.click('.ly-open input[type=checkbox]');
+    await fetchFile('https://files.test/walk.gpx');
+    await opened();
+    const lengths = await ev(() => window.p4.layers.list.filter(l => l.name.startsWith('walk')).map(l => [...l.renderer.graph.ways.values()][0].nodes.length));
+    check('Simplify paths leaves out points that the shape does not need', lengths[0] === 41 && lengths[1] === 41 && lengths[2] < 30 && lengths[2] > 2, lengths.join());
+
+    const large = [];
+    for (const answer of ['Cancel', 'Open']) {
+      await fetchFile('https://files.test/large.gpx');
+      await o.waitForSelector('.sd-question', { timeout: 20000 });
+      large.push(await o.$eval('.sd-question', el => el.textContent));
+      await button(answer);
+      await opened();
+      large.push((await rows()).length);
+    }
+    check('a large file is opened only after a warning', large[0] === 'large.gpx has 50 MB of data. Moving the map may be slow with it.' && large[1] === 7 && large[3] === 8, large.join('; '));
+    for (let i = 0; i < 5; i++) await ev(() => [...document.querySelectorAll('.ly-dialog .tv-delete')].at(-1).click());
+    check('X deletes a layer', (await rows()).map(r => r.split(',')[1]).join() === 'walk.gpx,Plan,walk.gpx (2)' && await ev(() => window.p4.layers.list.length) === 3, (await rows()).join('|'));
+
+    await fetchFile('https://files.test/slow.gpx');
+    await button('Close');
+    const late = await o.waitForSelector('.sd-question', { timeout: 5000 }).then(q => q.evaluate(el => el.textContent), () => '');
+    await button('OK');
+    check('a file that cannot be opened says so after the dialog was closed too', late === 'slow.gpx: It could not be loaded: HTTP 404', late);
+
+    await ev(() => window.p4.view.jumpTo(31.9, 35.3, 14));
+    await ev(() => window.p4.ready());
+    const away = (await painted(31.7778, 35.2178)).count;
+    await o.click('#vector-file');
+    await button('Zoom to');
+    await new Promise(r => setTimeout(r, 300));
+    await ev(() => window.p4.ready());
+    const near = await painted(31.7778, 35.2178);
+    const inside = await ev(() => {
+      const b = window.p4.view.bounds();
+      return [...window.p4.layers.list[0].renderer.graph.nodes.values()].every(n => n.lon > b.west && n.lon < b.east && n.lat > b.south && n.lat < b.north);
+    });
+    check('Zoom to closes the dialog and shows the layer, and layers follow the map', away === 0 && near.count > 0 && inside && await ev(() => !document.querySelector('dialog')), JSON.stringify([away, near, inside]));
+    await o.keyboard.press('d');
+    check('D dims the data and not the layers', await ev(() => [window.p4.view.canvas.style.opacity, window.p4.view.layerCanvas.style.opacity].join()) === '0.3,');
+    await o.close();
+  }
+  {
+    const recorded = JSON.parse(readFileSync(new URL('../test/fixtures/jerusalem.json', import.meta.url), 'utf8')).elements;
+    const [shop, footway] = [560675176, 155220900].map(id => structuredClone(recorded.find(e => e.id === id)));
+    const current = { shop, down: false };
+    const headers = { 'Access-Control-Allow-Origin': '*' };
+    const osc = (create, modify, remove) => `<osmChange version="0.6"><create>${create}</create><modify>${modify}</modify><delete>${remove}</delete></osmChange>`;
+    const way = (id, version, refs, tags) => `<way id="${id}" version="${version}">${refs.map(r => `<nd ref="${r}"/>`).join('')}${tags}</way>`;
+    const EDITS = osc('<node id="-1" lat="31.7790" lon="35.2190"><tag k="amenity" v="bench"/></node>' + way(-2, 0, [-1, footway.nodes[0]], '<tag k="highway" v="path"/>'),
+      way(footway.id, footway.version, footway.nodes, '<tag k="highway" v="steps"/>'), `<node id="${shop.id}" version="${shop.version}"/>`);
+    const DELETION = osc('', '', `<node id="${shop.id}" version="${shop.version}"/>`);
+    const WRONG = osc(way(-2, 0, [-9, shop.id], '<tag k="name" v="New road"/>'), '', '');
+    const SAME = osc('', way(footway.id, footway.version, footway.nodes, Object.entries(footway.tags).map(([k, v]) => `<tag k="${k}" v="${v}"/>`).join('')), '');
+    const GPX = '<gpx><wpt lat="31.777" lon="35.2166"><name>A</name></wpt></gpx>';
+    /** A zip file with files that are not packed. */
+    const zip = files => {
+      const [local, list] = [[], []];
+      let at = 0;
+      for (const [name, text] of Object.entries(files)) {
+        const start = Buffer.alloc(30);
+        start.writeUInt32LE(0x04034b50);
+        start.writeUInt16LE(name.length, 26);
+        const entry = Buffer.alloc(46);
+        entry.writeUInt32LE(0x02014b50);
+        entry.writeUInt32LE(text.length, 20);
+        entry.writeUInt32LE(text.length, 24);
+        entry.writeUInt16LE(name.length, 28);
+        entry.writeUInt32LE(at, 42);
+        local.push(start, Buffer.from(name + text));
+        list.push(entry, Buffer.from(name));
+        at += 30 + name.length + text.length;
+      }
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50);
+      end.writeUInt16LE(list.length / 2, 10);
+      end.writeUInt32LE(at, 16);
+      return Buffer.concat([...local, ...list, end]);
+    };
+    const answers = { '/edits.osc': EDITS, '/same.osc': SAME, '/a.gpx': GPX, '/both.zip': zip({ 'edits.osc': DELETION, 'a.gpx': GPX }), '/wrong.osc': WRONG };
+    const { p: o } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165', (_request, url) => {
+      if (url.hostname === 'files.test') return { status: 200, headers, body: answers[url.pathname] };
+      if (url.hostname !== 'api.openstreetmap.org') return undefined;
+      if (current.down) return { status: 503, headers, body: 'busy' };
+      const path = url.pathname.replace('/api/0.6/', '');
+      const json = elements => ({ status: 200, headers, contentType: 'application/json', body: JSON.stringify({ elements }) });
+      if (/^node\/\d+\/(way|relation)s\.json$/.test(path)) return json([]);
+      const [type, ids] = [...url.searchParams][0] ?? [];
+      if (path !== `${type}.json`) return undefined;
+      return json(ids.split(',').map(id => (Number(id) === shop.id ? current.shop : recorded.find(e => `${e.type}s` === type && e.id === Number(id)))));
+    });
+    const ev = (f, ...args) => o.evaluate(f, ...args);
+    const button = label => ev(l => [...document.querySelectorAll('dialog button')].findLast(x => x.textContent === l).click(), label);
+    /** Fetch a file with "Apply changes" on or off, and return the message of the dialog, or of the list of problems. */
+    const fetchFile = async (name, apply) => {
+      await ev(([n, on]) => {
+        const [, box] = document.querySelectorAll('.ly-open input[type=checkbox]');
+        if (box.checked !== on) box.click();
+        document.querySelector('.ly-open input[type=text]').value = `https://files.test/${n}`;
+      }, [name, apply]);
+      await button('Fetch');
+      return opened();
+    };
+    const opened = async () => {
+      await o.waitForFunction(() => document.querySelector('.ly-problems') || !document.querySelector('.ly-dialog .bd-message').textContent.startsWith('Opening'));
+      await ev(() => window.p4.ready());
+      return ev(() => (document.querySelector('.ly-problems') ? document.querySelector('.ly-problems').closest('dialog').innerText : document.querySelector('.ly-dialog .bd-message').textContent));
+    };
+    /** Whether the message is shown as a failure. */
+    const failed = () => o.$eval('.ly-dialog .bd-message', el => el.classList.contains('ly-failed') && getComputedStyle(el).color === 'rgb(204, 0, 0)');
+    /** Close the list of problems, and return the message of the dialog. */
+    const closeList = async () => {
+      await button('OK');
+      await o.waitForFunction(() => !document.querySelector('.ly-problems') && ![...document.querySelectorAll('.ly-dialog button')].some(b => b.disabled));
+      return opened();
+    };
+    /** What is loaded and changed, which can be undone, the layers and where the map is. */
+    const state = () => ev(([shopId, wayId]) => {
+      const { graph, undo, uploader, layers, view } = window.p4;
+      const all = [...graph.nodes.values(), ...graph.ways.values(), ...graph.relations.values()].filter(e => e.id > 0 || !e.deleted);
+      const { lat, lon } = view.center();
+      return {
+        changed: all.filter(e => e.modified).map(e => `${e.type}${e.id > 0 ? e.id : ' new'}${e.deleted ? ' deleted' : ''}`).join(), highway: graph.ways.get(wayId).tags.highway, shop: graph.nodes.get(shopId).deleted,
+        undo: undo.canUndo(), toSave: uploader.hasChanges(), layers: layers.list.map(l => l.name).join(), at: `${lat.toFixed(4)},${lon.toFixed(4)}`
+      };
+    }, [shop.id, footway.id]);
+    await ev(id => {
+      const { controller, graph } = window.p4;
+      controller.select([graph.nodes.get(id)]);
+    }, shop.id);
+    const start = await state();
+    await o.click('#background-options');
+    await o.click('#vector-file');
+    const off = await ev(() => [...document.querySelectorAll('.ly-open input[type=checkbox]')].map(b => b.checked).join());
+
+    const formats = await o.$$eval('.ly-dialog .tv-help a', as => as.map(a => `${a.textContent} ${a.href} ${a.target}`).join());
+    check('the dialog links to the descriptions of the files with changes', formats === 'OsmChange https://wiki.openstreetmap.org/wiki/OsmChange _blank,JOSM https://wiki.openstreetmap.org/wiki/JOSM_file_format _blank', formats);
+    current.shop = { ...shop, version: shop.version + 1 };
+    const refused = await fetchFile('edits.osc', true);
+    const links = await o.$$eval('.ly-problems a', as => as.map(a => a.href).join());
+    const afterRefusal = await state();
+    const listClosed = await closeList();
+    check('Apply changes lists the problems, first saying that the file can be opened as a layer, and applies nothing', off === 'false,false' && refused.replace(/\s+/g, ' ').trim() === `The changes in edits.osc were not applied × No changes were applied because of the problems below. You can open the file again without "Apply changes", to see it as a layer. Node ${shop.id} was changed by another mapper since the file was made OK`
+      && links === `https://www.openstreetmap.org/node/${shop.id}` && JSON.stringify(afterRefusal) === JSON.stringify(start) && !start.undo && listClosed === '', JSON.stringify([refused, links, start, afterRefusal, listClosed]));
+
+    const wrong = await fetchFile('wrong.osc', true);
+    await closeList();
+    check('new objects are listed with their name', wrong.includes('New way -2 (New road) uses node -9, which is not in the file'), wrong);
+
+    current.shop = shop;
+    const twice = await ev(() => {
+      const input = document.querySelector('.ly-open input[type=text]');
+      input.value = 'https://files.test/edits.osc';
+      const buttons = [...document.querySelectorAll('.ly-dialog button')].filter(b => ['Fetch', 'Open...'].includes(b.textContent));
+      buttons[1].click();
+      const busy = buttons.every(b => b.disabled);
+      buttons[1].click();
+      return busy;
+    });
+    const message = await opened();
+    const applied = await state();
+    check('Apply changes puts the created, modified and deleted objects of a file in the OSM data, and shows them', message === 'edits.osc: 2 created, 1 modified, 1 deleted. Click Save to send them to OSM.' && applied.changed === `node${shop.id} deleted,node new,way${footway.id},way new` && applied.highway === 'steps' && applied.shop && applied.toSave && applied.layers === '' && applied.at !== start.at && twice && !await failed()
+      && await ev(() => window.p4.controller.state.selection.length) === 0, JSON.stringify([message, applied]));
+    const again = await fetchFile('edits.osc', true);
+    await closeList();
+    check('a file is not applied to objects with unsaved changes', again.includes(`Way ${footway.id} was also changed by you, and is not saved yet`) && again.includes(`Node ${shop.id} was also changed by you, and is not saved yet`), again);
+    await button('Close');
+    await o.click('#undo');
+    const undone = await state();
+    await o.click('#redo');
+    const redone = await state();
+    await o.click('#undo');
+    check('Undo and Redo take all changes of the file back and forth', undone.changed === '' && !undone.shop && !undone.undo && !undone.toSave && undone.highway === footway.tags.highway && JSON.stringify(redone) === JSON.stringify(applied), JSON.stringify([undone, redone]));
+
+    await o.click('#vector-file');
+    const layer = await fetchFile('edits.osc', false);
+    const asLayer = await state();
+    const gps = await fetchFile('a.gpx', true);
+    check('without Apply changes, or without changes in it, a file is opened as a layer', layer === '' && gps === '' && asLayer.changed === '' && asLayer.layers === 'edits.osc' && (await state()).layers === 'edits.osc,a.gpx', JSON.stringify([layer, gps, asLayer]));
+    const same = await fetchFile('same.osc', true);
+    check('changes that are already in OSM are not applied again', same === 'same.osc: its changes are already in OSM' && !(await state()).undo, same);
+    current.down = true;
+    const down = await fetchFile('edits.osc', true);
+    current.down = false;
+    check('changes are not applied when OSM cannot be asked about them', await failed() && down === 'edits.osc: OSM API 503: busy' && !(await state()).undo, down);
+    const both = await fetchFile('both.zip', true);
+    const mixed = await state();
+    check('a zip file can have changes and a layer', both === 'both.zip: 1 deleted. Click Save to send them to OSM.' && mixed.shop && mixed.layers === 'edits.osc,a.gpx,both.zip', JSON.stringify([both, mixed]));
+
+    const folder = mkdtempSync(join(tmpdir(), 'p4-'));
+    const paths = Object.entries({ 'bad.gpx': '<gpx>', 'good.gpx': GPX, 'worse.kml': 'x' }).map(([name, text]) => {
+      writeFileSync(join(folder, name), text);
+      return join(folder, name);
+    });
+    await (await o.$('.ly-open input[type=file]')).uploadFile(...paths);
+    await o.waitForFunction(() => window.p4.layers.list.length === 4);
+    const several = await opened();
+    rmSync(folder, { recursive: true });
+    check('all files that cannot be opened are listed, also when others can', several === 'bad.gpx: It is not a GPX, KML or OSM file, or is broken\nworse.kml: It is not a GPX, KML or OSM file, or is broken', several);
     await o.close();
   }
   {
