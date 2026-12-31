@@ -1,5 +1,6 @@
+import { LngLat } from 'maplibre-gl';
 import { EditController, NoSelection } from './edit/controller';
-import { apiKeyName, availableBackgrounds, BACKGROUNDS, defaultApiKey, INDEX_IDS, INDEX_URL, parseIndex, setApiKey, storedApiKey, type Background } from './map/backgrounds';
+import { apiKeyName, availableBackgrounds, BACKGROUNDS, defaultApiKey, INDEX_IDS, INDEX_URL, ownBackgrounds, parseIndex, setApiKey, setOwnBackgrounds, storedApiKey, type Background } from './map/backgrounds';
 import { MapView, ZOOM_OFFSET } from './map/mapview';
 import { loadNestedCSS, RuleSet } from './mapcss/ruleset';
 import { fetchEntity, fetchMany, fetchMap, SERVERS, type BBox } from './osm/api';
@@ -10,6 +11,7 @@ import { Entity, Graph, Node, Relation, Way, type JsonElement } from './osm/mode
 import { Uploader } from './osm/save';
 import { loadMapFeatures } from './presets/mapfeatures';
 import { Renderer } from './render/renderer';
+import { editBackgrounds } from './ui/backgroundsdialog';
 import { showHelp } from './ui/helpdialog';
 import { showHistory } from './ui/historydialog';
 import { AFAR_STORE, ask, SaveManager } from './ui/savedialog';
@@ -41,6 +43,9 @@ const MAX_RELATION_MEMBERS = 500;
 const TYPES = { n: 'node', w: 'way', r: 'relation' } as const;
 /** Where the last background chosen from the menu is kept, as Potlatch 3 keeps background_name. */
 const BACKGROUND_STORE = 'potlatch4.background';
+/** Where it is kept whether the background is dimmed and sharpened, as Potlatch 3 keeps background_dim and background_sharpen. */
+const DIM_STORE = 'potlatch4.dim';
+const SHARPEN_STORE = 'potlatch4.sharpen';
 /** Where the map data server chosen in Options is kept, as Potlatch 3 keeps api. */
 const SERVER_STORE = 'potlatch4.server';
 /** Where the simplify accuracy is kept, as Potlatch 3 keeps simplify_tolerance, in steps of this many degrees. */
@@ -64,6 +69,7 @@ const sidebar = document.getElementById('sidebar')!;
 const bgSelect = document.getElementById('background') as HTMLSelectElement;
 const styleSelect = document.getElementById('stylesheet') as HTMLSelectElement;
 const dimBox = document.getElementById('dim') as HTMLInputElement;
+const sharpenBox = document.getElementById('sharpen-background') as HTMLInputElement;
 
 const problem = unsupported();
 if (problem) {
@@ -76,11 +82,15 @@ const uploader = new Uploader(server, graph);
 const renderer = new Renderer(graph);
 const undo = new UndoStack();
 const bgParam = hashParams.get('background') ?? params.get('background') ?? params.get('bg') ?? '';
-/** Backgrounds: the built-in ones, then the imagery index once loaded. */
-let backgrounds = BACKGROUNDS;
+/** Backgrounds from the imagery index, once loaded. */
+let indexed: Background[] = [];
+/** Backgrounds: the built-in ones, the user's own, and the imagery index. */
+let backgrounds = [...BACKGROUNDS, ...ownBackgrounds()];
 /** The background in the address, else the one last chosen, else None. It may be in the index, which loads later. */
 let backgroundId = INDEX_IDS[bgParam] ?? (bgParam || localStorage.getItem(BACKGROUND_STORE) || 'none');
-let background = BACKGROUNDS.find(b => b.id === backgroundId) ?? BACKGROUNDS[0];
+let background = backgrounds.find(b => b.id === backgroundId) ?? BACKGROUNDS[0];
+/** The background to go back to when a MapLibre style fails to load. There is none at first, so that the one last chosen stays stored. */
+let previous = { id: '', alignment: { x: 0, y: 0 } };
 const view = new MapView(document.getElementById('map')!, renderer, {
   lat: Number(hashView?.[2] ?? params.get('lat') ?? 31.7770),
   lon: Number(hashView?.[3] ?? params.get('lon') ?? 35.2165),
@@ -91,6 +101,7 @@ let pending = 0;
 let styleError = '';
 let featuresError = '';
 let loadError = '';
+let backgroundError = '';
 let lastStatus = '';
 /** Whether the buttons will be updated once the current edit is done. */
 let buttonsStale = false;
@@ -119,7 +130,7 @@ function unsupported(): string | null {
 /** Show a status message, after any stylesheet, map features or download error so that it stays visible. */
 function status(text: string): void {
   lastStatus = text;
-  statusEl.textContent = [styleError, featuresError, loadError, text].filter(Boolean).join(' | ');
+  statusEl.textContent = [styleError, featuresError, loadError, backgroundError, text].filter(Boolean).join(' | ');
   statusEl.title = statusEl.textContent;
 }
 
@@ -269,14 +280,14 @@ function entityNodes(e: Entity): Node[] {
  * with the precision openstreetmap.org uses. The object and background parameters it replaces leave the query.
  */
 function updateHash(): void {
-  const c = view.map.getCenter();
+  const c = view.center();
   const zoom = view.map.getZoom() + ZOOM_OFFSET;
   const precision = Math.max(0, Math.ceil(Math.log10(2 ** zoom)));
   const sel = renderer.selection.selected;
   const query = new URLSearchParams(location.search);
   for (const key of ['node', 'way', 'relation', 'id', 'bg', 'background']) query.delete(key);
   const search = query.size ? `?${query}` : location.pathname;
-  history.replaceState(null, '', `${search}#background=${backgroundId}${sel ? `&id=${sel.type[0]}${sel.id}` : ''}&map=${Number(zoom.toFixed(2))}/${c.lat.toFixed(precision)}/${c.lng.toFixed(precision)}`);
+  history.replaceState(null, '', `${search}#background=${encodeURIComponent(backgroundId)}${sel ? `&id=${sel.type[0]}${sel.id}` : ''}&map=${Number(zoom.toFixed(2))}/${c.lat.toFixed(precision)}/${c.lon.toFixed(precision)}`);
 }
 
 /** Fetch one box enlarged by MARGIN on each edge, and record it as downloaded. */
@@ -305,8 +316,7 @@ async function loadBox(box: Box): Promise<void> {
 
 /** Offer the backgrounds available at the view centre, keeping the current one. */
 function listBackgrounds(): void {
-  const c = view.map.getCenter();
-  const list = availableBackgrounds(backgrounds, { lon: c.lng, lat: c.lat, ...view.bounds() }, background);
+  const list = availableBackgrounds(backgrounds, { ...view.center(), ...view.bounds() }, background);
   if (list.map(b => b.id).join() !== [...bgSelect.options].map(o => o.value).join()) {
     bgSelect.replaceChildren(...list.map(b => new Option(b.name, b.id)));
   }
@@ -314,10 +324,13 @@ function listBackgrounds(): void {
 }
 
 /** Show a background and put it in the address. */
-function setBackground(bg: Background): void {
+function setBackground(bg: Background, alignment?: { x: number; y: number }): void {
+  if (view.hasStyle()) previous = { id: background.id, alignment: view.alignment };
   background = bg;
   backgroundId = bg.id;
-  view.setBackground(bg);
+  backgroundError = '';
+  status(lastStatus);
+  view.setBackground(bg, alignment);
   listBackgrounds();
   updateHash();
 }
@@ -327,7 +340,8 @@ async function loadIndex(): Promise<void> {
   try {
     const response = await fetch(INDEX_URL);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    backgrounds = [...BACKGROUNDS, ...parseIndex(await response.json())];
+    indexed = parseIndex(await response.json());
+    backgrounds = [...backgrounds, ...indexed];
   } catch {
     return;
   }
@@ -341,8 +355,29 @@ bgSelect.onchange = () => {
   localStorage.setItem(BACKGROUND_STORE, bgSelect.value);
   setBackground(backgrounds.find(b => b.id === bgSelect.value)!);
 };
-const optionsPanel = document.getElementById('options-panel')!;
-document.getElementById('options')!.onclick = () => { optionsPanel.hidden = !optionsPanel.hidden; };
+for (const [button, id] of [['options', 'options-panel'], ['background-options', 'background-panel']]) {
+  document.getElementById(button)!.onclick = () => {
+    for (const panel of document.querySelectorAll<HTMLElement>('.panel')) panel.hidden = panel.id !== id || !panel.hidden;
+  };
+}
+document.getElementById('my-backgrounds')!.onclick = () => editBackgrounds(ownBackgrounds(), own => {
+  const added = own.find(bg => !backgrounds.some(b => b.own && b.name === bg.name));
+  setOwnBackgrounds(own);
+  backgrounds = [...BACKGROUNDS, ...ownBackgrounds(), ...indexed];
+  const wanted = backgrounds.find(b => b.own && b.name === added?.name) ?? backgrounds.find(b => b.id === background.id) ?? BACKGROUNDS[0];
+  if (wanted.id !== background.id) localStorage.setItem(BACKGROUND_STORE, wanted.id);
+  if (wanted.id !== background.id || wanted.url !== background.url) return setBackground(wanted);
+  background = wanted;
+  listBackgrounds();
+});
+view.onStyleError(() => {
+  const failed = background;
+  const back = backgrounds.find(b => b.id === previous.id && b.id !== failed.id);
+  if (back && localStorage.getItem(BACKGROUND_STORE) === failed.id) localStorage.setItem(BACKGROUND_STORE, back.id);
+  setBackground(back ?? BACKGROUNDS[0], back && previous.alignment);
+  backgroundError = `${failed.name} failed to load`;
+  status(lastStatus);
+});
 for (const [inputId, keyName] of [['mapbox-key', 'mapbox_apikey'], ['thunderforest-key', 'thunderforest_apikey']]) {
   const input = document.getElementById(inputId) as HTMLInputElement;
   input.value = storedApiKey(keyName);
@@ -381,22 +416,28 @@ document.getElementById('forget-answers')!.onclick = () => {
 };
 for (const s of STYLESHEETS) styleSelect.add(new Option(s.name, s.url, false, s.name === (params.get('style') ?? 'Potlatch')));
 styleSelect.onchange = () => loadStylesheet(styleSelect.value);
-dimBox.checked = params.get('dim') === '1';
-dimBox.onchange = () => view.setDimming(dimBox.checked);
+dimBox.checked = params.get('dim') === '1' || localStorage.getItem(DIM_STORE) === 'true';
+sharpenBox.checked = localStorage.getItem(SHARPEN_STORE) === 'true';
+dimBox.onchange = () => {
+  localStorage.setItem(DIM_STORE, String(dimBox.checked));
+  view.setDimming(dimBox.checked);
+};
+sharpenBox.onchange = () => {
+  localStorage.setItem(SHARPEN_STORE, String(sharpenBox.checked));
+  view.setSharpening(sharpenBox.checked);
+};
 view.setDimming(dimBox.checked);
+view.setSharpening(sharpenBox.checked);
 const fullscreenButton = document.getElementById('fullscreen')!;
 fullscreenButton.hidden = !document.fullscreenEnabled;
 fullscreenButton.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen());
 document.getElementById('help')!.onclick = showHelp;
 const controller = new EditController(graph, undo, renderer, {
-  toLatLon: (x, y) => {
-    const ll = view.map.unproject([x, y]);
-    return { lat: ll.lat, lon: ll.lng };
-  },
-  toPoint: (lat, lon) => view.map.project([lon, lat]),
+  toLatLon: (x, y) => view.toLatLon(x, y),
+  toPoint: (lat, lon) => view.toPoint(lat, lon),
   bounds: () => view.bounds(),
   isEditable: () => view.zoom >= MIN_DATA_ZOOM,
-  panTo: (lat, lon) => view.map.panTo([lon, lat]),
+  panTo: (lat, lon) => view.panTo(lat, lon),
   redraw: () => view.redraw(),
   redrawDrag: () => view.redrawDrag(),
   ignorePress: () => view.ignorePress()
@@ -435,7 +476,10 @@ positionBox.onchange = () => {
   localStorage.setItem(POSITION_STORE, String(positionBox.checked));
   showPosition(positionBox.checked);
 };
-view.map.on('mousemove', e => { position.textContent = `${e.lngLat.wrap().lng.toFixed(5)}\n${e.lngLat.lat.toFixed(5)}`; });
+view.map.on('mousemove', e => {
+  const { lat, lon } = view.toLatLon(e.point.x, e.point.y);
+  position.textContent = `${new LngLat(lon, lat).wrap().lng.toFixed(5)}\n${lat.toFixed(5)}`;
+});
 const simplifySlider = document.getElementById('simplify') as HTMLInputElement;
 simplifySlider.value = localStorage.getItem(SIMPLIFY_STORE) ?? '5';
 controller.simplifyTolerance = Number(simplifySlider.value) * SIMPLIFY_STEP;
@@ -463,7 +507,7 @@ const saveManager = new SaveManager({
   },
   select: entity => {
     const nodes = entityNodes(entity);
-    if (nodes.length > 0) view.map.panTo([nodes[0].lon, nodes[0].lat]);
+    if (nodes.length > 0) view.panTo(nodes[0].lat, nodes[0].lon);
     controller.select([entity]);
   },
   revert: async entity => graph.revertJSON(entity, await fetchEntity(entity.type, entity.id, server.api))
@@ -478,7 +522,7 @@ saveButton.onclick = () => saveManager.save();
 undoButton.onclick = () => controller.undoEdit();
 redoButton.onclick = () => controller.redoEdit();
 window.addEventListener('beforeunload', askToStay);
-controller.sourceTag = () => (background.id === 'none' ? null : Object.keys(INDEX_IDS).find(k => INDEX_IDS[k] === background.id) ?? background.id);
+controller.sourceTag = () => (background.id === 'none' ? null : background.own ? background.name : Object.keys(INDEX_IDS).find(k => INDEX_IDS[k] === background.id) ?? background.id);
 document.getElementById('divider')!.onpointerdown = e => {
   const divider = e.currentTarget as HTMLElement;
   divider.setPointerCapture(e.pointerId);
@@ -531,9 +575,9 @@ const ready = (async () => {
   const index = loadIndex();
   const fixture = params.get('fixture');
   const stylesheet = loadStylesheet(styleSelect.value);
-  if (!fixture) view.map.on('moveend', () => loadData());
-  view.map.on('moveend', updateHash);
-  view.map.on('moveend', listBackgrounds);
+  if (!fixture) view.onMoveEnd(loadData);
+  view.onMoveEnd(updateHash);
+  view.onMoveEnd(listBackgrounds);
   await stylesheet;
   if (targets.length > 0 && !fixture) {
     await Promise.all(targets.map(t => loadEntity(t.type, t.id)));
@@ -587,14 +631,14 @@ function fitTo(entities: Entity[]): void {
   const nodes = entities.flatMap(entityNodes);
   const lons = nodes.map(n => n.lon);
   const lats = nodes.map(n => n.lat);
-  view.map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 20, maxZoom: 20 - ZOOM_OFFSET, duration: 0 });
+  view.fitBounds({ west: Math.min(...lons), south: Math.min(...lats), east: Math.max(...lons), north: Math.max(...lats) }, 20, 20 - ZOOM_OFFSET);
 }
 
 /** Follow changes made to the address after loading, as iD does: the view, the background and the selection. */
 window.addEventListener('hashchange', async () => {
   const hash = new URLSearchParams(location.hash.slice(1));
   const map = MAP_HASH.exec(hash.get('map') ?? '');
-  if (map) view.map.jumpTo({ center: [Number(map[3]), Number(map[2])], zoom: Number(map[1]) - ZOOM_OFFSET });
+  if (map) view.jumpTo(Number(map[2]), Number(map[3]), Number(map[1]) - ZOOM_OFFSET);
   const bg = hash.get('background');
   const wanted = bg ? backgrounds.find(b => b.id === (INDEX_IDS[bg] ?? bg)) : undefined;
   if (wanted && wanted !== background) setBackground(wanted);

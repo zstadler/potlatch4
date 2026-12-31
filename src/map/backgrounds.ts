@@ -19,6 +19,14 @@ export interface Background {
   bbox?: { min_lon: number; max_lon: number; min_lat: number; max_lat: number };
   /** Whether the imagery index lists a worldwide source as a default. */
   default?: boolean;
+  /** Whether the user added it. */
+  own?: boolean;
+}
+
+/** A background that the user added. */
+export interface OwnBackground {
+  name: string;
+  url: string;
 }
 
 /** Built-in backgrounds. The full imagery index can be added from the editor-layer-index at runtime. */
@@ -106,6 +114,28 @@ export function availableBackgrounds(all: Background[], view: { lon: number; lat
   }).sort((a, b) => (a.type === 'none' ? -1 : b.type === 'none' ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
+/** Where the user's own backgrounds are kept, as Potlatch 3 keeps custom_imagery. */
+const OWN_STORE = 'potlatch4.backgrounds';
+
+/** Where a URL of map images says which image. */
+const IMAGE_PLACE = /\{(x|quadkey|bbox.*)\}|\$x/;
+
+/** The user's own backgrounds. A URL that is not of map images is of a MapLibre style. */
+export function ownBackgrounds(): Background[] {
+  const own = JSON.parse(localStorage.getItem(OWN_STORE) || '[]') as OwnBackground[];
+  return own.map(({ name, url }) => ({ id: `own:${name}`, name, url, own: true, type: IMAGE_PLACE.test(url) || /!.*!.*!/.test(url) ? 'tms' : 'vector' }));
+}
+
+/** Store the user's own backgrounds. */
+export function setOwnBackgrounds(own: OwnBackground[]): void {
+  localStorage.setItem(OWN_STORE, JSON.stringify(own));
+}
+
+/** Whether a URL can be of a background. */
+export function isBackgroundUrl(url: string): boolean {
+  return /^https?:\/\/./i.test(url);
+}
+
 const KEY_STORE = 'potlatch4.apikeys';
 
 /** Name of the stored API key a URL needs, or null (Mapbox and Thunderforest, as in Potlatch 3). */
@@ -140,7 +170,9 @@ export function setApiKey(name: string, value: string): void {
 
 /** Expand a raster URL template into MapLibre tile URLs and scheme. */
 export function rasterTiles(bg: Background, apiKey = ''): { tiles: string[]; scheme: 'xyz' | 'tms' } {
-  let url = bg.url
+  let url = IMAGE_PLACE.test(bg.url) ? bg.url : bg.url.replace('!', '{z}').replace('!', '{x}').replace('!', '{y}');
+  url = url
+    .replace(/\$(z|x|y|-y)(?![a-z])/g, '{$1}')
     .replace(/\{zoom\}/g, '{z}')
     .replace(/\{apikey\}/g, encodeURIComponent(apiKey))
     .replace(/\{proj\}/g, 'EPSG:3857')

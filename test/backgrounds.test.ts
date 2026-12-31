@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { availableBackgrounds, BACKGROUNDS, backgroundStyle, getApiKey, parseIndex, pointInPolygon, rasterTiles, setApiKey } from '../src/map/backgrounds';
+import { availableBackgrounds, BACKGROUNDS, backgroundStyle, getApiKey, isBackgroundUrl, ownBackgrounds, parseIndex, pointInPolygon, rasterTiles, setApiKey, setOwnBackgrounds } from '../src/map/backgrounds';
 
 /** Entries copied from the editor-layer-index. */
 const index = JSON.parse(readFileSync(new URL('fixtures/imagery-index.json', import.meta.url), 'utf8'));
@@ -111,5 +111,37 @@ describe('imagery index', () => {
   it('serves a {-y} template as TMS, with a tile URL for each {switch:} server', () => {
     const bg = { id: 'x', name: 'X', type: 'tms' as const, url: 'https://{switch:a,b}.example.org/{zoom}/{x}/{-y}.png' };
     expect(rasterTiles(bg)).toEqual({ tiles: ['https://a.example.org/{z}/{x}/{y}.png', 'https://b.example.org/{z}/{x}/{y}.png'], scheme: 'tms' });
+  });
+});
+
+describe('own backgrounds (Potlatch 3 custom_imagery)', () => {
+  beforeEach(() => store.clear());
+
+  it('are kept with their name and URL, and offered everywhere', () => {
+    expect(ownBackgrounds()).toEqual([]);
+    setOwnBackgrounds([{ name: 'Tiles', url: 'https://example.org/{z}/{x}/{y}.png' }, { name: 'WMS', url: 'https://example.org/wms?crs={proj}&bbox={bbox}' }, { name: 'Style', url: 'https://example.org/style.json' }]);
+    const own = ownBackgrounds();
+    expect(own.map(b => [b.id, b.type, b.own])).toEqual([['own:Tiles', 'tms', true], ['own:WMS', 'tms', true], ['own:Style', 'vector', true]]);
+    expect(availableBackgrounds([...BACKGROUNDS, ...own], jerusalem)).toEqual(expect.arrayContaining(own));
+    expect(backgroundStyle(own[2])).toBe('https://example.org/style.json');
+    expect(rasterTiles(own[1]).tiles[0]).toBe('https://example.org/wms?crs=EPSG:3857&bbox={bbox-epsg-3857}');
+  });
+
+  it('can have the $z/$x/$y form of Potlatch 3', () => {
+    setOwnBackgrounds([{ name: 'Old', url: 'https://example.org/$z/$x/$-y.png' }]);
+    expect(rasterTiles(ownBackgrounds()[0])).toEqual({ tiles: ['https://example.org/{z}/{x}/{y}.png'], scheme: 'tms' });
+  });
+
+  it('can have the !/!/! form of Potlatch 3, for zoom, x and y', () => {
+    const urls = ['https://example.org/!/!/!.png', 'https://example.org/!/{z}/{x}/{y}.png?a=!!', 'https://example.org/!/!/style.json'];
+    setOwnBackgrounds(urls.map((url, i) => ({ name: String(i), url })));
+    const own = ownBackgrounds();
+    expect(own.map(b => [b.type, b.url])).toEqual([['tms', urls[0]], ['tms', urls[1]], ['vector', urls[2]]]);
+    expect(rasterTiles(own[0])).toEqual({ tiles: ['https://example.org/{z}/{x}/{y}.png'], scheme: 'xyz' });
+    expect(rasterTiles(own[1]).tiles).toEqual([urls[1]]);
+  });
+
+  it('need a web address', () => {
+    expect(['https://example.org/{x}', 'HTTP://a', 'example.org', 'javascript:alert(1)', 'https://', ''].map(isBackgroundUrl)).toEqual([true, true, false, false, false, false]);
   });
 });

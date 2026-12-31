@@ -7,6 +7,7 @@
  * With COVERAGE set, records the coverage of the app's code in every page, saved to coverage/browser/raw.
  */
 import { mkdirSync, readFileSync } from 'node:fs';
+import { crc32, deflateSync } from 'node:zlib';
 import MCR from 'monocart-coverage-reports';
 import puppeteer from 'puppeteer-core';
 import { createServer } from 'vite';
@@ -47,6 +48,22 @@ async function stopCoverage(page) {
     if (/^http:\/\/[^/]+\/src\//.test(e.url)) coverage.entries.push({ source: e.text, ...e.rawScriptCoverage });
   }
 }
+
+/** A map image in two greys, 100 on the left and 150 on the right. */
+const STRIPES = (() => {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [length, crc] = [data.length, crc32(body)].map(n => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32BE(n);
+      return b;
+    });
+    return Buffer.concat([length, body, crc]);
+  };
+  const line = Buffer.concat([Buffer.from([0]), Buffer.alloc(128, 100), Buffer.alloc(128, 150)]);
+  const pixels = Buffer.concat(Array(256).fill(line));
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', Buffer.from([0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 0, 0, 0])), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
+})();
 
 /** Keep the coverage recorded so far in a page that is about to reload, since reloading discards it. */
 async function keepCoverage(page) {
@@ -3055,9 +3072,11 @@ try {
     await hash('#id=n4242');
     check('an object in a changed address that cannot be downloaded selects nothing, and leaves the map', kept === 'relation5' && await selected() === '' && await ev(() => window.p4.view.map.getCenter().toArray().join()) === at, `${kept}; ${await selected()}`);
     await hash('#map=16/31.6121/35.5649');
+    await w.click('#background-options');
     await w.click('#dim');
     const dimmed = await ev(() => window.p4.view.map.getCanvas().style.opacity);
     await w.click('#dim');
+    await w.click('#background-options');
     check('Dim dims the background, and shows it again', dimmed === '0.5' && await ev(() => window.p4.view.map.getCanvas().style.opacity) === '', dimmed);
     const fullscreen = [];
     for (let i = 0; i < 2; i++) {
@@ -3707,6 +3726,296 @@ try {
     const again = await o.$eval('#show-position', el => el.checked) && await o.$eval('#position', el => el.checkVisibility());
     await ev(() => localStorage.removeItem('potlatch4.position'));
     check('Options shows the longitude and latitude of the mouse in the corner of the map, and remembers it', hidden === null && shown === place && corner.join() === `${map.x},${map.y}` && stored === 'true' && again, JSON.stringify([hidden, shown, place, stored, again]));
+    await o.close();
+  }
+  {
+    const tileRequests = [];
+    const failing = { on: false };
+    const { p: o } = await open('?fixture=test/fixtures/jerusalem.json&bg=none&zoom=18&lat=31.7770&lon=35.2165', (_request, url) => {
+      if (url.hostname === 'tile.openstreetmap.org' || url.hostname === 'mapeak.com') return { status: 500, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' };
+      if (url.hostname !== 'tiles.test') return undefined;
+      tileRequests.push(url.pathname);
+      if (url.pathname === '/invalid.json') return { status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: '{"layers":5,"tiles":[]}' };
+      if (url.pathname === '/style.json') return { status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ version: 8, sprite: 'https://tiles.test/sprite', sources: { t: { type: 'raster', tiles: ['https://tiles.test/broken/{z}/{x}/{y}.png'] } }, layers: [{ id: 't', type: 'raster', source: 't' }] }) };
+      if (failing.on || /^\/(broken|sprite)/.test(url.pathname)) return { status: 500, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' };
+      return { status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: STRIPES };
+    });
+    const ev = (f, ...args) => o.evaluate(f, ...args);
+    const tick = () => new Promise(r => setTimeout(r, 200));
+    const quiet = async () => {
+      await ev(() => window.p4.ready());
+      await tick();
+    };
+    const map = await (await o.$('#map')).boundingBox();
+    /** The grey values of the background along a row of the map, as the user sees it with `shown`, else as MapLibre drew it. */
+    const row = async shown => {
+      const src = shown ? `data:image/png;base64,${await o.screenshot({ encoding: 'base64', clip: { x: map.x + 100, y: map.y + 100, width: 300, height: 1 } })}` : null;
+      return ev(async s => {
+        const c = document.createElement('canvas');
+        c.width = 300;
+        c.height = 1;
+        const ctx = c.getContext('2d');
+        if (s) {
+          const image = new Image();
+          image.src = s;
+          await image.decode();
+          ctx.drawImage(image, 0, 0);
+        } else {
+          ctx.drawImage(window.p4.view.map.getCanvas(), -100, -100);
+        }
+        return [...ctx.getImageData(0, 0, 300, 1).data].filter((_, i) => i % 4 === 0);
+      }, src);
+    };
+    /** Where the background changes from dark to light. */
+    const edge = values => values.findIndex((v, i) => i > 0 && values[i - 1] < 125 && v >= 125);
+    const menu = () => o.$$eval('#background option', options => options.map(x => x.textContent));
+    const dialog = () => ev(() => document.querySelector('dialog[open]')?.innerText ?? null);
+    const editList = async () => {
+      if (await o.$eval('#background-panel', el => el.hidden)) await o.click('#background-options');
+      await o.click('#my-backgrounds');
+      await o.waitForSelector('.bd-dialog');
+    };
+    const fill = (i, values) => ev(([n, list]) => {
+      const inputs = document.querySelectorAll('.bd-dialog tbody tr')[n].querySelectorAll('input');
+      list.forEach((v, j) => { inputs[j].value = v; });
+    }, [i, values]);
+    const button = async label => {
+      await ev(l => [...document.querySelectorAll('.bd-dialog button, .bd-dialog a')].find(x => x.textContent === l).click(), label);
+      await tick();
+    };
+    await editList();
+    const started = await ev(() => document.activeElement === document.querySelector('.bd-dialog tbody input'));
+    const messages = [];
+    for (const values of [['', 'https://tiles.test/{z}/{x}/{y}.png'], ['Stripes', 'tiles.test/{z}/{x}/{y}.png']]) {
+      await fill(0, values);
+      await button('OK');
+      messages.push(await o.$eval('.bd-message', el => el.textContent));
+    }
+    await fill(0, ['Stripes', 'https://tiles.test/a/{z}/{x}/{y}.png']);
+    await button('Add');
+    const focused = await ev(() => document.activeElement === document.querySelectorAll('.bd-dialog tbody tr')[1].querySelector('input'));
+    await fill(1, ['Stripes', 'https://tiles.test/b/{z}/{x}/{y}.png']);
+    await button('OK');
+    messages.push(await o.$eval('.bd-message', el => el.textContent));
+    await o.screenshot({ path: 'screenshots/e2e-my-backgrounds.png' });
+    await ev(() => document.querySelectorAll('.bd-dialog tbody tr')[1].querySelector('.tv-delete').click());
+    await button('OK');
+    await quiet();
+    const chosen = await ev(() => [document.getElementById('background').value, new URLSearchParams(location.hash.slice(1)).get('background')]);
+    check('My backgrounds asks for a name, a web address and different names', started && focused && messages.join('|') === 'Each background needs a name|The URL of Stripes should start with http:// or https://|Each background needs a different name', messages.join('|'));
+    check('a new background is added to the menu and shown', await dialog() === null && (await menu()).includes('Stripes') && chosen.join() === 'own:Stripes,own:Stripes' && tileRequests.some(t => t.startsWith('/a/18/')), `${chosen}; ${tileRequests[0]}`);
+
+    const data = () => ev(() => {
+      const { view, graph } = window.p4;
+      const n = graph.nodes.get(560675176);
+      const { x, y } = view.toPoint(n.lat, n.lon);
+      const back = view.toLatLon(x, y);
+      return { at: [x, y].map(v => v.toFixed(3)).join(), back: Math.abs(back.lat - n.lat) + Math.abs(back.lon - n.lon) < 1e-9, hash: location.hash, center: view.center(), camera: view.map.getCenter().toArray() };
+    });
+    const [data0, edge0] = [await data(), edge(await row())];
+    const drag = async (dx, dy, options = {}) => {
+      await o.mouse.move(map.x + 300, map.y + 300);
+      await o.keyboard.down('Space');
+      await o.mouse.down();
+      await o.mouse.move(map.x + 300 + dx / 2, map.y + 300 + dy / 2);
+      await o.mouse.move(map.x + 300 + dx, map.y + 300 + dy);
+      if (!options.keep) await o.mouse.up();
+      await o.keyboard.up('Space');
+      await quiet();
+    };
+    await o.focus('#background');
+    await drag(30, 12);
+    const [data1, edge1] = [await data(), edge(await row())];
+    check('Space and drag moves the background, and not the data, the address or the selection', edge1 - edge0 === 30 && data1.at === data0.at && data1.back && data1.hash === data0.hash && data1.camera.join() !== data0.camera.join()
+      && await ev(() => window.p4.controller.state.constructor.name) === 'NoSelection', JSON.stringify([edge0, edge1, data0, data1]));
+    const free = await ev(() => {
+      const hits = (x, y) => window.p4.renderer.hitTest(x, y) || [-6, 6].some(d => window.p4.renderer.hitTest(x + d, y) || window.p4.renderer.hitTest(x, y + d));
+      for (let y = 100; y < 500; y += 10) for (let x = 100; x < 600; x += 10) if (!hits(x, y)) return [x, y];
+      return null;
+    });
+    await o.mouse.move(map.x + free[0], map.y + free[1]);
+    await o.mouse.down();
+    await o.mouse.move(map.x + free[0] + 20, map.y + free[1], { steps: 3 });
+    await o.mouse.up();
+    await new Promise(r => setTimeout(r, 1500));
+    await quiet();
+    const [data2, edge2] = [await data(), edge(await row())];
+    const moved = Number(data2.at.split(',')[0]) - Number(data1.at.split(',')[0]);
+    check('then the background and the data move together', moved > 10 && Math.abs(((edge2 - edge1 - moved) % 128 + 128 + 64) % 128 - 64) <= 1 && data2.back, `${moved}; ${edge1}; ${edge2}`);
+    await ev(() => { location.hash = '#background=own%3AStripes&map=18/31.777/35.2165'; });
+    await tick();
+    await quiet();
+    const there = await data();
+    check('the address and the size of the view stay those of the data', Math.abs(there.center.lat - 31.777) < 1e-6 && Math.abs(there.center.lon - 35.2165) < 1e-6 && await ev(() => {
+      const { view } = window.p4;
+      const b = view.bounds();
+      const [nw, se] = [view.toPoint(b.north, b.west), view.toPoint(b.south, b.east)];
+      return Math.abs(nw.x) + Math.abs(nw.y) + Math.abs(se.x - view.view().width) + Math.abs(se.y - view.view().height) < 0.01;
+    }), JSON.stringify(there));
+    const panned = await ev(async () => {
+      const { view, graph } = window.p4;
+      const n = graph.nodes.get(560675176);
+      view.panTo(n.lat, n.lon);
+      await new Promise(r => view.map.once('idle', r));
+      const p = view.toPoint(n.lat, n.lon);
+      view.fitBounds({ west: n.lon - 0.001, east: n.lon + 0.001, south: n.lat - 0.001, north: n.lat + 0.001 }, 20, 19);
+      const q = view.toPoint(n.lat, n.lon);
+      return [p.x, p.y, q.x, q.y].map((v, i) => Math.abs(v - (i % 2 ? view.view().height : view.view().width) / 2));
+    });
+    check('moving to an object puts it in the middle', panned.every(v => v < 1), panned.join());
+    await o.keyboard.down('Space');
+    await ev(() => window.dispatchEvent(new Event('blur')));
+    await o.mouse.move(map.x + 300, map.y + 300);
+    const beforeBlur = await data();
+    await o.mouse.down();
+    await o.mouse.move(map.x + 340, map.y + 300, { steps: 3 });
+    await o.mouse.up();
+    await o.keyboard.up('Space');
+    await new Promise(r => setTimeout(r, 1500));
+    check('Space released in another window does not count', (await data()).at !== beforeBlur.at);
+    await drag(25, 0, { keep: true });
+    await ev(() => window.dispatchEvent(new MouseEvent('mousemove', { buttons: 0, clientX: 600, clientY: 300 })));
+    await o.mouse.up();
+    const lost = edge(await row());
+    await o.mouse.move(map.x + 380, map.y + 330);
+    await quiet();
+    check('a button released outside the window ends moving the background', edge(await row()) === lost && await ev(() => window.p4.view.map.dragPan.isEnabled() && window.p4.view.map.boxZoom.isEnabled()));
+
+    await o.select('#background', 'none');
+    await quiet();
+    const unaligned = await data();
+    await drag(40, 0);
+    const none = await data();
+    check('another background starts unaligned, and None does not move', unaligned.camera.every((v, i) => Math.abs(v - [unaligned.center.lon, unaligned.center.lat][i]) < 1e-9) && none.camera.join() === unaligned.camera.join() && none.at === unaligned.at, JSON.stringify([unaligned, none]));
+
+    await o.select('#background', 'own:Stripes');
+    await quiet();
+    await ev(() => window.p4.view.jumpTo(31.9, 35.2165, 18));
+    await quiet();
+    const flat = await row(true);
+    await o.click('#sharpen-background');
+    await o.click('#dim');
+    await tick();
+    const stored = await ev(() => [localStorage.getItem('potlatch4.sharpen'), localStorage.getItem('potlatch4.dim')].join());
+    await o.click('#dim');
+    await tick();
+    const sharp = await row(true);
+    const e = edge(flat);
+    check('Sharpen raises the contrast at an edge, and leaves plain areas', flat[e - 1] === 100 && flat[e] === 150 && sharp[e - 1] < 60 && sharp[e] > 190 && sharp[e - 20] === 100 && sharp[e + 20] === 150, `${flat.slice(e - 2, e + 2)}; ${sharp.slice(e - 2, e + 2)}; ${sharp[e - 20]}; ${sharp[e + 20]}`);
+    await keepCoverage(o);
+    await o.reload();
+    await o.waitForFunction(() => window.p4);
+    await quiet();
+    const again = await ev(() => [document.getElementById('sharpen-background').checked, document.getElementById('dim').checked, window.p4.view.map.getCanvas().style.filter, document.getElementById('background').value].join());
+    check('Sharpen, Dim and an own background are remembered', stored === 'true,true' && again === 'true,false,url("#sharpen"),own:Stripes', `${stored}; ${again}`);
+
+    await ev(id => {
+      const { controller, graph } = window.p4;
+      controller.select([graph.nodes.get(id)]);
+    }, 560675176);
+    await o.keyboard.press('b');
+    check('B sets source to the name of an own background', await ev(id => window.p4.graph.nodes.get(id).tags.source, 560675176) === 'Stripes');
+    failing.on = true;
+    await editList();
+    await fill(0, ['Stripes', 'https://tiles.test/c/{z}/{x}/{y}.png']);
+    await button('OK');
+    await quiet();
+    const statusText = () => o.$eval('#status', el => el.textContent);
+    const failed = await statusText();
+    check('a changed URL is used at once, and map images that do not load show no message', tileRequests.some(t => t.startsWith('/c/')) && !failed.includes('failed to load'), failed);
+    failing.on = false;
+    const shown = () => ev(() => Object.values(window.p4.view.map.getStyle().sources).map(source => source.tiles[0]).join());
+    /** The background shown, chosen in the menu, in the address and stored, and how far it is from the data. */
+    const now = async () => ({
+      tiles: await shown(), status: (await statusText()).split(' | ')[0], ...await ev(() => {
+        const { view } = window.p4;
+        const [c, camera] = [view.center(), view.map.getCenter()];
+        return { menu: document.getElementById('background').value, address: new URLSearchParams(location.hash.slice(1)).get('background'), stored: localStorage.getItem('potlatch4.background'), at: `${c.lat.toFixed(7)},${c.lon.toFixed(7)}`, shift: `${(c.lat - camera.lat).toFixed(7)},${(c.lon - camera.lng).toFixed(7)}` };
+      })
+    });
+    /** Choose a background, and wait for a message when it should fail. */
+    const choose = async (id, fails) => {
+      await o.select('#background', id);
+      if (fails) await o.waitForFunction(() => document.getElementById('status').textContent.includes('failed to load'), { timeout: 5000 }).catch(() => {});
+      await quiet();
+      return now();
+    };
+    await choose('own:Stripes');
+    await drag(30, 0);
+    const before = await now();
+    const back = await choose('mapeak-hike', true);
+    check('a MapLibre style that does not load shows a message and goes back to the previous background, where it was aligned', before.shift !== '0.0000000,0.0000000' && before.tiles.startsWith('https://tiles.test/c/') && back.status === 'Mapeak Hike (vector) failed to load'
+      && JSON.stringify({ ...back, status: '' }) === JSON.stringify({ ...before, status: '' }), JSON.stringify([before, back]));
+    const chosen2 = await choose('osm');
+    check('the message goes when another background is chosen', chosen2.status !== back.status && chosen2.menu === 'osm' && chosen2.tiles.startsWith('https://tile.openstreetmap.org/'), JSON.stringify(chosen2));
+    await ev(() => { location.hash = location.hash.replace('background=osm', 'background=mapeak-hike'); });
+    await o.waitForFunction(() => document.getElementById('status').textContent.includes('failed to load'), { timeout: 5000 }).catch(() => {});
+    await quiet();
+    const address = await now();
+    check('so does a style from the address', address.menu === 'osm' && address.address === 'osm' && address.stored === 'osm' && address.status === back.status, JSON.stringify(address));
+    await ev(() => window.p4.view.panTo(31.7775, 35.217));
+    await new Promise(r => setTimeout(r, 1500));
+    const afterMove = await statusText();
+    await editList();
+    await button('Add');
+    await fill(1, ['Own style', 'https://tiles.test/style.json']);
+    await button('OK');
+    await quiet();
+    await new Promise(r => setTimeout(r, 500));
+    const loadedStyle = [await shown(), await statusText()];
+    check('the message stays when the map moves, and is not for the tiles and icons of a style that loaded', afterMove.startsWith('Mapeak Hike (vector) failed to load') && loadedStyle[0] === 'https://tiles.test/broken/{z}/{x}/{y}.png' && tileRequests.some(t => t.startsWith('/broken/')) && tileRequests.some(t => t.startsWith('/sprite')) && !loadedStyle[1].includes('failed to load'), JSON.stringify([afterMove, loadedStyle]));
+    await editList();
+    await fill(1, ['Own style', 'https://tiles.test/invalid.json']);
+    await button('OK');
+    await o.waitForFunction(() => document.getElementById('status').textContent.includes('failed to load'), { timeout: 5000 }).catch(() => {});
+    await quiet();
+    const invalid = await now();
+    check('a background shown whose URL is changed to one that does not load goes to None', invalid.status === 'Own style failed to load' && invalid.menu === 'none' && invalid.tiles === '', JSON.stringify(invalid));
+    await choose('osm');
+    const invalid2 = await choose('own:Own style', true);
+    check('a file that is not a MapLibre style goes back too', invalid2.status === 'Own style failed to load' && invalid2.menu === 'osm' && invalid2.tiles.startsWith('https://tile.openstreetmap.org/'), JSON.stringify(invalid2));
+    await o.select('#background', 'own:Stripes');
+    await quiet();
+    await drag(30, 0);
+    await editList();
+    await button('Cancel');
+    const cancelled = (await menu()).includes('Stripes');
+    await editList();
+    const count = tileRequests.length;
+    await button('OK');
+    const aligned = await data();
+    await ev(() => { location.hash = `${location.hash}0`; });
+    await tick();
+    await quiet();
+    const same = tileRequests.length === count && aligned.camera.join() !== [aligned.center.lon, aligned.center.lat].join() && Math.abs((await data()).camera[0] - aligned.camera[0]) < 1e-6;
+    await editList();
+    await ev(() => document.querySelector('.bd-dialog tbody .tv-delete').click());
+    await button('OK');
+    check('Cancel changes nothing, and deleting the background shown goes to None', cancelled && same && !(await menu()).includes('Stripes') && await o.$eval('#background', el => el.value) === 'none'
+      && await ev(() => localStorage.getItem('potlatch4.background')) === 'none');
+    await o.click('#options');
+    const panels = await ev(() => [...document.querySelectorAll('.panel')].map(el => `${el.id} ${el.hidden}`).join());
+    await o.click('#options');
+    check('opening a panel closes the other', panels === 'background-panel true,options-panel false', panels);
+    await ev(() => { for (const k of ['sharpen', 'dim', 'background', 'backgrounds']) localStorage.removeItem(`potlatch4.${k}`); });
+    await o.close();
+  }
+  {
+    const o = await browser.newPage();
+    await o.setViewport({ width: 1280, height: 800 });
+    await mockApi(o, (_request, url) => (url.hostname === 'mapeak.com' ? { status: 500, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' } : undefined));
+    await o.evaluateOnNewDocument(() => localStorage.setItem('potlatch4.background', 'mapeak-hike'));
+    await o.goto('http://localhost:1422/?fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165');
+    await o.waitForFunction(() => window.p4 && document.getElementById('status').textContent.includes('841 nodes'));
+    await o.waitForFunction(() => document.getElementById('status').textContent.includes('failed to load'), { timeout: 5000 }).catch(() => {});
+    const text = await o.$eval('#status', el => el.textContent);
+    const drawn = await o.waitForFunction(() => {
+      const { canvas } = window.p4.view;
+      return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some(v => v > 0);
+    }, { timeout: 5000 }).then(() => true, () => false);
+    const [menu, stored] = await o.evaluate(() => [document.getElementById('background').value, localStorage.getItem('potlatch4.background')]);
+    check('a remembered MapLibre style that does not load at the start shows the message and goes to None, but stays remembered, and the data is drawn', text.startsWith('Mapeak Hike (vector) failed to load') && menu === 'none' && stored === 'mapeak-hike' && drawn, `${text}; ${menu}; ${stored}; ${drawn}`);
+    await o.evaluate(() => localStorage.removeItem('potlatch4.background'));
     await o.close();
   }
   /** The whole text of a page opened after `init` runs in it. */

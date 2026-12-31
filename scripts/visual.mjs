@@ -28,10 +28,11 @@ const VIEWS = {
   'turn-restrictions': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=19&lat=31.7770563&lon=35.2158213',
   'turn-restrictions-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'toolbox': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
-  'history': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
+  'history': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'my-backgrounds': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
-/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox or the history. */
-const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog']]);
+/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox, the history or the user's own backgrounds. */
+const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog'], ['my-backgrounds', '.bd-dialog']]);
 /** The history shown in the history view. */
 const HISTORY = [
   { version: 1, timestamp: '2026-01-02T03:04:05Z', changeset: 1, user: 'First mapper', lat: 31.7776, lon: 35.2162, tags: { shop: 'books' } },
@@ -68,6 +69,12 @@ const SETUP = {
     const { controller, graph } = window.p4;
     controller.select([graph.nodes.get(560675176)]);
     document.querySelector('.tv-id a').click();
+  },
+  'my-backgrounds': () => {
+    localStorage.setItem('potlatch4.backgrounds', JSON.stringify([{ name: 'Hiking map', url: 'https://example.org/tiles/{z}/{x}/{y}.png' }, { name: 'Survey 2026', url: 'https://example.org/wms?layers=survey&crs={proj}&bbox={bbox}' }]));
+    document.getElementById('my-backgrounds').click();
+    localStorage.removeItem('potlatch4.backgrounds');
+    document.activeElement.blur();
   },
   'route-list': () => {
     const { controller, graph } = window.p4;

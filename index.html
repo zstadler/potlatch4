@@ -13,9 +13,14 @@
     <button id="save" title="Save your changes (S)" disabled>Save</button>
     <button id="undo" disabled>Undo</button>
     <button id="redo" disabled>Redo</button>
-    <label>Background <select id="background"></select></label>
+    <span class="background">
+      <button id="background-options" title="Dim, sharpen and add backgrounds">Background</button> <select id="background" aria-label="Background"></select>
+      <div id="background-panel" class="panel" hidden>
+        <p><label class="check"><input type="checkbox" id="dim"> Dim</label> <label class="check"><input type="checkbox" id="sharpen-background"> Sharpen</label></p>
+        <p><button id="my-backgrounds">My backgrounds...</button></p>
+      </div>
+    </span>
     <label>Style <select id="stylesheet"></select></label>
-    <label><input type="checkbox" id="dim"> Dim</label>
     <button id="fullscreen" title="Full screen">Full screen</button>
     <button id="options">Options</button>
     <button id="help">Help</button>
@@ -28,7 +33,8 @@
     <div id="map"></div>
     <div id="position" hidden></div>
   </div>
-  <div id="options-panel" hidden>
+  <svg width="0" height="0" aria-hidden="true"><filter id="sharpen" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB"><feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0" edgeMode="duplicate" preserveAlpha="true"/></filter></svg>
+  <div id="options-panel" class="panel" hidden>
     <p><label class="check"><input type="checkbox" id="show-toolbox"> Show toolbox</label></p>
     <p><label class="check"><input type="checkbox" id="show-position"> Show mouse latitude/longitude</label></p>
     <label>Simplify accuracy <span class="range">High <input type="range" id="simplify" min="1" max="5"> Low</span></label>
