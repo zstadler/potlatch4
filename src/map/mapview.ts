@@ -1,10 +1,10 @@
-import { Map as MapLibreMap, AttributionControl, NavigationControl, ScaleControl, setWorkerUrl } from 'maplibre-gl';
+import { Map as MapLibreMap, AttributionControl, LngLat, MercatorCoordinate, NavigationControl, ScaleControl, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { MapMouseEvent } from '../edit/controller';
 import type { Entity } from '../osm/model';
 import { mercator, Renderer, type View } from '../render/renderer';
-import { backgroundStyle, type Background } from './backgrounds';
+import { BACKGROUNDS, backgroundStyle, type Background } from './backgrounds';
 
 setWorkerUrl(workerUrl);
 
@@ -33,12 +33,19 @@ export class MapView {
   private dragPending = false;
   /** Where the mouse was pressed, and whether the press began on empty map, which MapLibre pans or box-zooms. */
   private press: { x: number; y: number; onMap: boolean; moved: boolean; ignored: boolean } | null = null;
+  /** Where the mouse was last while it drags the background, with Space pressed. */
+  private aligning: { x: number; y: number } | null = null;
+  private spaceHeld = false;
+  private hasBackground: boolean;
+  /** How far the data is from the background, in Mercator units, so that they align (Potlatch 3 TileSet.offset_lon and offset_lat). */
+  private offset = { x: 0, y: 0 };
   private lastViewKey = '';
   private dirty = true;
 
   /** Create the map in `container` at lat/lon and Potlatch zoom. */
   constructor(container: HTMLElement, renderer: Renderer, center: { lat: number; lon: number; zoom: number }, background: Background) {
     this.renderer = renderer;
+    this.hasBackground = background.type !== 'none';
     this.map = new MapLibreMap({
       container,
       style: backgroundStyle(background),
@@ -94,14 +101,29 @@ export class MapView {
         else this.map.zoomOut();
       }
     });
+    document.addEventListener('keydown', e => {
+      const typing = e.target instanceof HTMLInputElement && e.target.type === 'text' || e.target instanceof HTMLTextAreaElement;
+      if (e.code === 'Space' && !typing && !document.querySelector('dialog[open]')) this.spaceHeld = true;
+    });
+    document.addEventListener('keyup', e => { if (e.code === 'Space') this.spaceHeld = false; });
+    window.addEventListener('blur', () => { this.spaceHeld = false; });
     new ResizeObserver(() => {
       this.map.resize();
       this.redraw();
     }).observe(container);
     const canvasContainer = this.map.getCanvasContainer();
+    canvasContainer.addEventListener('mouseenter', () => {
+      if (document.activeElement instanceof HTMLSelectElement) document.activeElement.blur();
+    });
     canvasContainer.addEventListener('mousedown', e => {
       if (e.button !== 0) return;
       const p = this.point(e);
+      if (this.spaceHeld) {
+        this.aligning = p;
+        this.map.dragPan.disable();
+        this.map.boxZoom.disable();
+        return;
+      }
       const hit = this.renderer.hitTest(p.x, p.y);
       const draws = this.mouse('down', e, hit);
       this.press = { ...p, onMap: !hit && !draws, moved: false, ignored: false };
@@ -109,6 +131,11 @@ export class MapView {
       if (draws) this.map.boxZoom.disable();
     }, true);
     window.addEventListener('mousemove', e => {
+      if (this.aligning) {
+        if ((e.buttons & 1) === 0) this.endAlign();
+        else this.align(this.point(e));
+        return;
+      }
       if (this.press && (e.buttons & 1) === 0) {
         this.release(e);
         return;
@@ -120,7 +147,82 @@ export class MapView {
       this.mouse('move', e, this.renderer.hitTest(p.x, p.y));
     });
     window.addEventListener('mouseup', e => {
-      if (e.button === 0 && this.press) this.release(e);
+      if (e.button !== 0) return;
+      if (this.aligning) this.endAlign();
+      else if (this.press) this.release(e);
+    });
+  }
+
+  /** Move the background with the mouse, below the data (Potlatch 3 DragBackground). */
+  private align(p: { x: number; y: number }): void {
+    const from = this.aligning!;
+    this.aligning = p;
+    if (!this.hasBackground) return;
+    const { centerX, centerY } = this.view();
+    const c = this.map.project(this.map.getCenter());
+    this.map.setCenter(this.map.unproject([c.x - p.x + from.x, c.y - p.y + from.y]), { aligning: true });
+    const now = MercatorCoordinate.fromLngLat(this.map.getCenter());
+    this.offset = { x: centerX - now.x, y: centerY - now.y };
+  }
+
+  /** Stop moving the background. */
+  private endAlign(): void {
+    this.aligning = null;
+    this.map.dragPan.enable();
+    this.map.boxZoom.enable();
+  }
+
+  /** A position of the data as one of the background, which MapLibre knows, or with `sign` 1 the other way. */
+  private shift(p: LngLat, sign: 1 | -1): LngLat {
+    const { x, y } = this.offset;
+    if (x === 0 && y === 0) return p;
+    const m = MercatorCoordinate.fromLngLat(p);
+    return new MercatorCoordinate(m.x + sign * x, m.y + sign * y).toLngLat();
+  }
+
+  /** The lat/lon at map pixels. */
+  toLatLon(x: number, y: number): { lat: number; lon: number } {
+    const { lat, lng } = this.shift(this.map.unproject([x, y]), 1);
+    return { lat, lon: lng };
+  }
+
+  /** Map pixels of a lat/lon. */
+  toPoint(lat: number, lon: number): { x: number; y: number } {
+    return this.map.project(this.shift(new LngLat(lon, lat), -1));
+  }
+
+  /** The lat/lon at the middle of the map. */
+  center(): { lat: number; lon: number } {
+    const { lat, lng } = this.shift(this.map.getCenter(), 1);
+    return { lat, lon: lng };
+  }
+
+  /** Move the map to a lat/lon. */
+  panTo(lat: number, lon: number): void {
+    this.map.panTo(this.shift(new LngLat(lon, lat), -1));
+  }
+
+  /** Show a lat/lon at a MapLibre zoom. */
+  jumpTo(lat: number, lon: number, zoom: number): void {
+    this.map.jumpTo({ center: this.shift(new LngLat(lon, lat), -1), zoom });
+  }
+
+  /** Show an area, with a margin in pixels, up to a MapLibre zoom. */
+  fitBounds(area: { west: number; south: number; east: number; north: number }, padding: number, maxZoom: number): void {
+    const [sw, ne] = [new LngLat(area.west, area.south), new LngLat(area.east, area.north)].map(p => this.shift(p, -1));
+    this.map.fitBounds([sw, ne], { padding, maxZoom, duration: 0 });
+  }
+
+  /** Call `listener` after the map moved, but not while only the background does. */
+  onMoveEnd(listener: () => void): void {
+    this.map.on('moveend', e => { if (!('aligning' in e)) listener(); });
+  }
+
+  /** Call `listener` when a MapLibre style fails to load, but not for errors of its tiles or icons. */
+  onStyleError(listener: () => void): void {
+    this.map.on('error', e => {
+      console.error(e.error);
+      if (!this.hasStyle()) listener();
     });
   }
 
@@ -154,15 +256,13 @@ export class MapView {
     const container = this.map.getCanvasContainer();
     if (!container.contains(document.elementFromPoint(x, y))) return null;
     const r = container.getBoundingClientRect();
-    const ll = this.map.unproject([x - r.left, y - r.top]);
-    return { lat: ll.lat, lon: ll.lng };
+    return this.toLatLon(x - r.left, y - r.top);
   }
 
   /** Pass a mouse event on to editing, with its lat/lon. Returns whether the mouse now draws. */
   private mouse(type: MapMouseEvent['type'], e: MouseEvent, entity: Entity | null): boolean {
     const { x, y } = this.point(e);
-    const ll = this.map.unproject([x, y]);
-    return this.onMouse({ type, x, y, lat: ll.lat, lon: ll.lng, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey, altKey: e.altKey }, entity);
+    return this.onMouse({ type, x, y, ...this.toLatLon(x, y), shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey, altKey: e.altKey }, entity);
   }
 
   /** Current Potlatch zoom (integer, as used by MapCSS). */
@@ -170,9 +270,32 @@ export class MapView {
     return Math.floor(this.map.getZoom() + ZOOM_OFFSET + 1e-6);
   }
 
-  /** Switch background. MapLibre replaces the style; the overlay is unaffected. */
-  setBackground(bg: Background): void {
+  /** How far the data is from the background, to give back to `setBackground`. */
+  get alignment(): { x: number; y: number } {
+    return this.offset;
+  }
+
+  /** Whether the background is there: at once for map images, and after loading its file for a MapLibre style. */
+  hasStyle(): boolean {
+    return !this.hasBackground || Object.keys(this.map.getStyle()?.sources ?? {}).length > 0;
+  }
+
+  /** Switch background, which starts unaligned as in Potlatch 3. MapLibre replaces the style; the overlay is unaffected. */
+  setBackground(bg: Background, alignment = { x: 0, y: 0 }): void {
+    if (this.offset.x !== alignment.x || this.offset.y !== alignment.y) {
+      const { lat, lon } = this.center();
+      this.offset = alignment;
+      this.map.setCenter(this.shift(new LngLat(lon, lat), -1), { aligning: true });
+    }
+    this.hasBackground = bg.type !== 'none';
+    // Without this, hasStyle would find the previous background, which MapLibre keeps until the new one is there
+    if (bg.type === 'vector') this.map.setStyle(backgroundStyle(BACKGROUNDS[0]));
     this.map.setStyle(backgroundStyle(bg));
+  }
+
+  /** Sharpen the background, as Potlatch 3's "sharpen" option did, with the filter in index.html. */
+  setSharpening(sharpen: boolean): void {
+    this.map.getCanvas().style.filter = sharpen ? 'url(#sharpen)' : '';
   }
 
   /** Dim the background, as Potlatch 3's "dim" option did. */
@@ -239,8 +362,8 @@ export class MapView {
     return {
       width: container.clientWidth,
       height: container.clientHeight,
-      centerX: cx,
-      centerY: cy,
+      centerX: cx + this.offset.x,
+      centerY: cy + this.offset.y,
       worldSize: 512 * Math.pow(2, this.map.getZoom()),
       zoom: this.zoom
     };
@@ -249,13 +372,14 @@ export class MapView {
   /** Visible bounds in degrees. */
   bounds(): { west: number; south: number; east: number; north: number } {
     const b = this.map.getBounds();
-    return { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() };
+    const [sw, ne] = [b.getSouthWest(), b.getNorthEast()].map(p => this.shift(p, 1));
+    return { west: sw.lng, south: sw.lat, east: ne.lng, north: ne.lat };
   }
 
   /** Redraw the overlay in MapLibre's render frame when the camera moved or something changed. */
   private drawIfChanged(): void {
     const v = this.view();
-    const key = `${v.width}x${v.height}@${v.centerX},${v.centerY},${v.worldSize}`;
+    const key = `${v.width}x${v.height}@${v.centerX.toFixed(12)},${v.centerY.toFixed(12)},${v.worldSize}`;
     if (!this.dirty && key === this.lastViewKey) return;
     this.lastViewKey = key;
     this.dirty = false;

@@ -44,6 +44,11 @@ body { display: flex; flex-direction: column; }
 .tv-menu div.disabled { color: #999; cursor: default; background: none; }
 .tv-label { padding: 2px 0; }
 .tv-dialog { width: 350px; padding: 0; border: 1px solid #888; font-family: 'DejaVu', sans-serif; font-size: 12px; }
+.bd-dialog { width: 560px; }
+.bd-list { max-height: 300px; overflow: auto; background: #fff; }
+.bd-dialog th:first-child { width: 30%; }
+.bd-dialog td input { border: 1px solid #ccc; }
+.bd-message { min-height: 15px; margin: 4px; color: #c00; }
 .hp-dialog { width: 760px; }
 .hp-links { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px; border-bottom: 1px solid #ddd; }
 .hp-links a, .hp-body a { color: #00c; text-decoration: underline; cursor: pointer; }
@@ -152,7 +157,13 @@ body { display: flex; flex-direction: column; }
 .ed-routes a.disabled { color: #999; cursor: default; text-decoration: none; }
 .ed-panel { border: 1px solid gray; margin-bottom: 4px; padding: 2px 4px; }
 .ed-panel summary { cursor: pointer; }
-#options-panel { position: absolute; right: 8px; top: 40px; width: 320px; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }
+#toolbar .background { position: relative; }
+.panel { position: absolute; background: #eee; border: 1px solid #aaa; padding: 6px; z-index: 2; }
+#background-panel { left: 0; top: calc(100% + 4px); white-space: nowrap; }
+#background-panel p { margin: 0 0 6px; }
+#background-panel p:last-child { margin: 0; }
+#options-panel { right: 8px; top: 40px; width: 320px; }
+body > svg { position: absolute; }
 #options-panel label { display: flex; flex-direction: column; margin-bottom: 6px; }
 #options-panel p { margin: 0; }
 #options-panel .range { display: flex; align-items: center; gap: 4px; }
