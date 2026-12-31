@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Potlatch 4 tests">
+  <node id="-1" lat="31.7780" lon="35.2175"/>
+  <node id="-2" lat="31.7780" lon="35.2182"/>
+  <node id="-3" lat="31.7775" lon="35.2182"/>
+  <node id="-4" lat="31.7775" lon="35.2175"/>
+  <node id="-5" lat="31.7773" lon="35.2173"/>
+  <node id="-6" lat="31.7782" lon="35.2184"/>
+  <node id="-7" lat="31.7783" lon="35.2178"><tag k="amenity" v="drinking_water"/></node>
+  <node id="21" version="2" lat="31.7768" lon="35.2149" action="delete"><tag k="shop" v="kiosk"/></node>
+  <node id="22" version="1" lat="31.7779" lon="35.2150" action="delete"/>
+  <node id="23" version="1" lat="31.7775" lon="35.2160" action="delete"/>
+  <way id="24" version="3" action="delete"><nd ref="22"/><nd ref="23"/><tag k="highway" v="footway"/></way>
+  <way id="-10"><nd ref="-1"/><nd ref="-2"/><nd ref="-3"/><nd ref="-4"/><nd ref="-1"/><tag k="leisure" v="park"/><tag k="name" v="New park"/></way>
+  <way id="-11"><nd ref="-5"/><nd ref="-6"/><tag k="highway" v="footway"/></way>
+</osm>

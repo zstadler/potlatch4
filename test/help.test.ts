@@ -25,7 +25,7 @@ describe('Help', () => {
     const page = source('index.html');
     const tools = all(source('src/ui/toolbox.ts'), /this\.button\('(\w+\.svg)'/g).map(icon => `embedded/${icon}`);
     const labels = all(page, /<(?:button|label)[^>]*>(?:<input[^>]*> )?([^<]+)/g).map(t => t.trim()).filter(t => t !== 'Help' && t !== 'Options');
-    expect([tools.length, labels.length]).toEqual([8, 17]);
+    expect([tools.length, labels.length]).toEqual([8, 18]);
     expect([...tools, ...labels].filter(t => !help.includes(t))).toEqual([]);
   });
 });

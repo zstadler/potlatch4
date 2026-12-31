@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Potlatch 4 tests" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="31.7772" lon="35.2155"><name>Start</name></wpt>
+  <wpt lat="31.7766" lon="35.2178"><name>View</name></wpt>
+  <trk><name>Walk</name>
+    <trkseg>
+      <trkpt lat="31.776200" lon="35.214600"><ele>780</ele></trkpt>
+      <trkpt lat="31.776280" lon="35.214700"><ele>781</ele></trkpt>
+      <trkpt lat="31.776358" lon="35.214800"><ele>782</ele></trkpt>
+      <trkpt lat="31.776433" lon="35.214900"><ele>783</ele></trkpt>
+      <trkpt lat="31.776503" lon="35.215000"><ele>784</ele></trkpt>
+      <trkpt lat="31.776568" lon="35.215100"><ele>785</ele></trkpt>
+      <trkpt lat="31.776626" lon="35.215200"><ele>786</ele></trkpt>
+      <trkpt lat="31.776677" lon="35.215300"><ele>780</ele></trkpt>
+      <trkpt lat="31.776720" lon="35.215400"><ele>781</ele></trkpt>
+      <trkpt lat="31.776755" lon="35.215500"><ele>782</ele></trkpt>
+      <trkpt lat="31.776782" lon="35.215600"><ele>783</ele></trkpt>
+      <trkpt lat="31.776802" lon="35.215700"><ele>784</ele></trkpt>
+      <trkpt lat="31.776815" lon="35.215800"><ele>785</ele></trkpt>
+      <trkpt lat="31.776823" lon="35.215900"><ele>786</ele></trkpt>
+      <trkpt lat="31.776827" lon="35.216000"><ele>780</ele></trkpt>
+      <trkpt lat="31.776828" lon="35.216100"><ele>781</ele></trkpt>
+      <trkpt lat="31.776828" lon="35.216200"><ele>782</ele></trkpt>
+      <trkpt lat="31.776829" lon="35.216300"><ele>783</ele></trkpt>
+      <trkpt lat="31.776831" lon="35.216400"><ele>784</ele></trkpt>
+      <trkpt lat="31.776838" lon="35.216500"><ele>785</ele></trkpt>
+      <trkpt lat="31.776849" lon="35.216600"><ele>786</ele></trkpt>
+      <trkpt lat="31.776866" lon="35.216700"><ele>780</ele></trkpt>
+      <trkpt lat="31.776890" lon="35.216800"><ele>781</ele></trkpt>
+      <trkpt lat="31.776921" lon="35.216900"><ele>782</ele></trkpt>
+      <trkpt lat="31.776961" lon="35.217000"><ele>783</ele></trkpt>
+      <trkpt lat="31.777008" lon="35.217100"><ele>784</ele></trkpt>
+      <trkpt lat="31.777063" lon="35.217200"><ele>785</ele></trkpt>
+      <trkpt lat="31.777125" lon="35.217300"><ele>786</ele></trkpt>
+      <trkpt lat="31.777194" lon="35.217400"><ele>780</ele></trkpt>
+      <trkpt lat="31.777267" lon="35.217500"><ele>781</ele></trkpt>
+      <trkpt lat="31.777344" lon="35.217600"><ele>782</ele></trkpt>
+      <trkpt lat="31.777423" lon="35.217700"><ele>783</ele></trkpt>
+      <trkpt lat="31.777503" lon="35.217800"><ele>784</ele></trkpt>
+      <trkpt lat="31.777582" lon="35.217900"><ele>785</ele></trkpt>
+      <trkpt lat="31.777659" lon="35.218000"><ele>786</ele></trkpt>
+      <trkpt lat="31.777731" lon="35.218100"><ele>780</ele></trkpt>
+      <trkpt lat="31.777799" lon="35.218200"><ele>781</ele></trkpt>
+      <trkpt lat="31.777860" lon="35.218300"><ele>782</ele></trkpt>
+      <trkpt lat="31.777914" lon="35.218400"><ele>783</ele></trkpt>
+      <trkpt lat="31.777960" lon="35.218500"><ele>784</ele></trkpt>
+      <trkpt lat="31.777998" lon="35.218600"><ele>785</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

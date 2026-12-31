@@ -91,6 +91,8 @@ export class Renderer {
   onImageLoad: () => void = () => {};
   /** Ways and nodes being dragged: `draw` leaves them out, and draws only them when asked, on the drag layer. */
   dragged = new Set<Entity>();
+  /** Ways and nodes that the file of a layer deletes, which get the MapCSS class `:deleted`. */
+  deleted: Set<Entity> | null = null;
   /** How far the dragged entities are drawn from their places, in pixels. */
   dragOffset = { x: 0, y: 0 };
   private projected = new Map<Node, [number, number, number, number]>();
@@ -186,7 +188,6 @@ export class Renderer {
 
   /** Draw everything visible in `view` onto `ctx` except the dragged entities, or with `dragged`, only those. */
   draw(ctx: CanvasRenderingContext2D, view: View, dragged = false): void {
-    ctx.clearRect(0, 0, view.width, view.height);
     if (!dragged) this.hits = [];
     if (!this.ruleset) return;
     const buckets: LayerBucket[] = [];
@@ -222,6 +223,7 @@ export class Renderer {
       if (hoverWay && node.parents.has(hoverWay)) classes.push('hoverway');
       if (this.isSelected(node)) classes.push('selected');
       if (this.selection.hover === node) classes.push('hover');
+      if (this.deleted?.has(node)) classes.push('deleted');
       if (inWay && !node.hasTags() && !classes.includes('selectedway') && !classes.includes('hoverway') && !classes.includes('selected')) continue;
       const layer = inWay ? vertexLayers.get(node)! : MAX_LAYER;
       this.drawNode(node, classes, view, layer, bucket);
@@ -255,6 +257,7 @@ export class Renderer {
     if (this.selection.hover === way || this.isMemberOf(way, this.selection.hover)) classes.push('hover');
     if (this.selection.restrictFrom?.includes(way)) classes.push('restrictfrom');
     if (this.selection.restrictTo?.includes(way)) classes.push('restrictto');
+    if (this.deleted?.has(way)) classes.push('deleted');
     const { sl, tags } = this.styles(way, baseTags, classes, view.zoom);
     let layer = sl.layerOverride();
     if (isNaN(layer)) layer = tags.layer ? Math.min(Math.max(Number(tags.layer) || 0, MIN_LAYER), MAX_LAYER) : 0;

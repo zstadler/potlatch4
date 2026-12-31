@@ -29,10 +29,13 @@ const VIEWS = {
   'turn-restrictions-panel': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'toolbox': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'history': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
-  'my-backgrounds': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
+  'my-backgrounds': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'layers': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'layers-dialog': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'changes-problems': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
-/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox, the history or the user's own backgrounds. */
-const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog'], ['my-backgrounds', '.bd-dialog']]);
+/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox, the history, the user's own backgrounds, the layers or why changes were not applied. */
+const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog'], ['my-backgrounds', '.bd-dialog'], ['layers-dialog', '.ly-dialog'], ['changes-problems', '.ly-problems-dialog']]);
 /** The history shown in the history view. */
 const HISTORY = [
   { version: 1, timestamp: '2026-01-02T03:04:05Z', changeset: 1, user: 'First mapper', lat: 31.7776, lon: 35.2162, tags: { shop: 'books' } },
@@ -50,6 +53,14 @@ const showTurn = () => {
   controller.select([graph.nodes.get(30054891)]);
   [...document.querySelectorAll('.ed-tab')].find(b => b.textContent === 'Restrictions').click();
   document.querySelector('.ed-turn-links a').click();
+};
+/** Open the test files as layers, and in the dialog's view also the dialog, run in the page. */
+const openLayers = async view => {
+  for (const name of ['walk.gpx', 'plan.osm']) {
+    const bytes = new Uint8Array(await (await fetch(`test/fixtures/${name}`)).arrayBuffer());
+    await window.p4.layers.add(name, '', [{ size: bytes.length, read: async () => bytes }], null);
+  }
+  if (view === 'layers-dialog') document.getElementById('vector-file').click();
 };
 /** Edits made before a view's screenshot, run in the page. */
 const SETUP = {
@@ -70,6 +81,26 @@ const SETUP = {
     controller.select([graph.nodes.get(560675176)]);
     document.querySelector('.tv-id a').click();
   },
+  'changes-problems': async () => {
+    const { fetch } = window;
+    window.fetch = async (url, ...rest) => {
+      if (url === 'https://files.test/edits.osc') return new Response('<osmChange><create><way id="-2"><nd ref="560675176"/><nd ref="-9"/></way></create><modify><node id="560675176" version="5" lat="31.7" lon="35.2"><tag k="name" v="Stein Books"/></node></modify><delete><way id="155220900" version="2"/></delete></osmChange>');
+      if (!String(url).includes('api.openstreetmap.org')) return fetch(url, ...rest);
+      const { nodes, ways } = window.p4.graph;
+      const [, kind, id] = /(node|way)s?(?:\.json\?\w+=|\/)(\d+)/.exec(url);
+      const e = (kind === 'node' ? nodes : ways).get(Number(id));
+      const elements = url.endsWith('/relations.json') ? [{ type: 'relation', id: 4711, version: 1 }] : [{ type: kind, id: e.id, version: e.version, tags: e.tags, lat: e.lat, lon: e.lon, nodes: e.nodes?.map(n => n.id) }];
+      return new Response(JSON.stringify({ elements: url.endsWith('/ways.json') ? [] : elements }));
+    };
+    document.getElementById('vector-file').click();
+    document.querySelectorAll('.ly-open input[type=checkbox]')[1].click();
+    document.querySelector('.ly-open input[type=text]').value = 'https://files.test/edits.osc';
+    [...document.querySelectorAll('.ly-dialog button')].find(b => b.textContent === 'Fetch').click();
+    while (!document.querySelector('.ly-problems-dialog')) await new Promise(r => setTimeout(r, 50));
+    document.activeElement.blur();
+  },
+  'layers': openLayers,
+  'layers-dialog': openLayers,
   'my-backgrounds': () => {
     localStorage.setItem('potlatch4.backgrounds', JSON.stringify([{ name: 'Hiking map', url: 'https://example.org/tiles/{z}/{x}/{y}.png' }, { name: 'Survey 2026', url: 'https://example.org/wms?layers=survey&crs={proj}&bbox={bbox}' }]));
     document.getElementById('my-backgrounds').click();
@@ -134,7 +165,7 @@ try {
     await page.evaluate(() => window.p4.ready());
     await new Promise(r => setTimeout(r, 700));
     await page.evaluate(() => window.p4.ready());
-    if (SETUP[name]) await page.evaluate(SETUP[name]);
+    if (SETUP[name]) await page.evaluate(SETUP[name], name);
     await page.evaluate(() => document.fonts.ready);
     await new Promise(r => setTimeout(r, 300));
     // The map and overlay canvases are read directly, since a screenshot can catch the page before it is composited.
@@ -145,6 +176,7 @@ try {
       out.height = view.canvas.height;
       const ctx = out.getContext('2d');
       ctx.drawImage(view.map.getCanvas(), 0, 0, out.width, out.height);
+      ctx.drawImage(view.layerCanvas, 0, 0);
       ctx.drawImage(view.canvas, 0, 0);
       ctx.drawImage(view.dragCanvas, 0, 0);
       return out.toDataURL('image/png').split(',')[1];

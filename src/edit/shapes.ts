@@ -158,13 +158,12 @@ export function quadrilateralise(way: Way, performAction: Perform): boolean {
 }
 
 /**
- * Delete the spare nodes on the screen that are within `tolerance` degrees of the line without them, by the
- * Douglas-Peucker algorithm. Returns false, changing nothing, when an area would be left with fewer than three corners,
- * where Potlatch 3 flattens it (Potlatch 3 Simplify).
+ * The spare nodes on the screen that are within `tolerance` degrees of the line without them, by the Douglas-Peucker
+ * algorithm, or null when an area would be left with fewer than three corners.
  */
-export function simplify(way: Way, onScreen: (node: Node) => boolean, tolerance: number, performAction: Perform): boolean {
+export function findSpare(way: Way, onScreen: (node: Node) => boolean, tolerance: number): Set<Node> | null {
   const { nodes } = way;
-  if (nodes.length < 3) return true;
+  if (nodes.length < 3) return new Set();
   const points = nodes.map(at);
   const keep = new Set([nodes[0], nodes[nodes.length - 1]]);
   const stack = [[0, nodes.length - 1]];
@@ -184,7 +183,16 @@ export function simplify(way: Way, onScreen: (node: Node) => boolean, tolerance:
     stack.push([from, furthest], [furthest, to]);
   }
   const spare = new Set(nodes.filter(n => !keep.has(n) && isSpare(n) && onScreen(n)));
-  if (way.isArea() && new Set(nodes).size - spare.size < 3) return spare.size === 0;
+  return spare.size > 0 && way.isArea() && new Set(nodes).size - spare.size < 3 ? null : spare;
+}
+
+/**
+ * Delete the spare nodes of a way (see `findSpare`). Returns false, changing nothing, when an area would be left with
+ * fewer than three corners, where Potlatch 3 flattens it (Potlatch 3 Simplify).
+ */
+export function simplify(way: Way, onScreen: (node: Node) => boolean, tolerance: number, performAction: Perform): boolean {
+  const spare = findSpare(way, onScreen, tolerance);
+  if (!spare) return false;
   const action = new CompositeUndoableAction('Simplify');
   for (const n of spare) n.remove(action.push);
   performAction(action);
