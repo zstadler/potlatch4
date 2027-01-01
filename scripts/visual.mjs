@@ -33,10 +33,12 @@ const VIEWS = {
   'layers': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'layers-dialog': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'layer-tags': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
-  'changes-problems': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
+  'changes-problems': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'same-place': '?bg=none&zoom=18&lat=31.7770&lon=35.2165',
+  'save-problems': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
-/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox, the history, the user's own backgrounds, the layers, tags compared with those in a layer or why changes were not applied. */
-const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog'], ['my-backgrounds', '.bd-dialog'], ['layers-dialog', '.ly-dialog'], ['layer-tags', '#sidebar'], ['changes-problems', '.ly-problems-dialog']]);
+/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox, the history, the user's own backgrounds, the layers, tags compared with those in a layer, why changes were not applied or what to check before saving. */
+const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog'], ['my-backgrounds', '.bd-dialog'], ['layers-dialog', '.ly-dialog'], ['layer-tags', '#sidebar'], ['changes-problems', '.ly-problems-dialog'], ['save-problems', 'dialog']]);
 /** The history shown in the history view. */
 const HISTORY = [
   { version: 1, timestamp: '2026-01-02T03:04:05Z', changeset: 1, user: 'First mapper', lat: 31.7776, lon: 35.2162, tags: { shop: 'books' } },
@@ -54,6 +56,17 @@ const showTurn = () => {
   controller.select([graph.nodes.get(30054891)]);
   [...document.querySelectorAll('.ed-tab')].find(b => b.textContent === 'Restrictions').click();
   document.querySelector('.ed-turn-links a').click();
+};
+/** Add two ways that meet at the same place without a shared node and two points at one place, and in the dialog's view also a way with one node, and save, run in the page. */
+const addSamePlace = view => {
+  const { graph, undo } = window.p4;
+  const node = (lat, lon, tags = {}) => graph.createNode(tags, lat, lon, undo.addAction);
+  graph.createWay({ highway: 'path' }, [node(31.7782, 35.2171), node(31.7780, 35.2176)], undo.addAction);
+  graph.createWay({ highway: 'path' }, [node(31.7780, 35.2176), node(31.7783, 35.2180)], undo.addAction);
+  for (let i = 0; i < 2; i++) node(31.7768, 35.2165, { amenity: 'bench' });
+  if (view !== 'save-problems') return;
+  graph.createWay({ name: 'Short path' }, [node(31.7766, 35.2165)], undo.addAction);
+  window.p4.saveManager.save();
 };
 /** Open the test files as layers, and in the dialog's view also the dialog, run in the page. */
 const openLayers = async view => {
@@ -100,6 +113,8 @@ const SETUP = {
     while (!document.querySelector('.ly-problems-dialog')) await new Promise(r => setTimeout(r, 50));
     document.activeElement.blur();
   },
+  'same-place': addSamePlace,
+  'save-problems': addSamePlace,
   'layers': openLayers,
   'layers-dialog': openLayers,
   'layer-tags': async () => {

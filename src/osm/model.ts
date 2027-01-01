@@ -128,6 +128,15 @@ export abstract class Entity {
   }
 }
 
+/**
+ * Whether `a` is older than `b`: already in OSM with a lower id, or created earlier here. JOSM and iD keep the older
+ * one when merging.
+ */
+export function isOlder(a: Entity, b: Entity): boolean {
+  if (a.id > 0 !== b.id > 0) return a.id > 0;
+  return Math.abs(a.id) < Math.abs(b.id);
+}
+
 /** An OSM node. */
 export class Node extends Entity {
   lat: number;
@@ -635,6 +644,30 @@ export class Graph {
   /** Undeleted nodes at exactly this position (Potlatch 3 Connection.getNodesAtPosition). */
   nodesAtPosition(lat: number, lon: number): Node[] {
     return [...this.nodes.values()].filter(n => !n.deleted && n.lat === lat && n.lon === lon);
+  }
+
+  /** Groups of undeleted nodes among `nodes` at exactly the same position. */
+  static samePlace(nodes: Iterable<Node>): Node[][] {
+    const first = new Map<number, Node>();
+    const places = new Map<string, Set<Node>>();
+    const add = (n: Node) => {
+      const key = `${n.lat},${n.lon}`;
+      const place = places.get(key);
+      if (place) place.add(n);
+      else places.set(key, new Set([n]));
+    };
+    // Text keys are slow with many nodes, so only the nodes that share their latitude get one.
+    for (const n of nodes) {
+      if (n.deleted) continue;
+      const other = first.get(n.lat);
+      if (!other) {
+        first.set(n.lat, n);
+        continue;
+      }
+      add(other);
+      add(n);
+    }
+    return [...places.values()].filter(place => place.size > 1).map(place => [...place]);
   }
 
   /** Remove a node from the graph. */

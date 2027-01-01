@@ -54,7 +54,7 @@
   <tr><td><kbd>Shift</kbd> + <kbd>Delete</kbd> or <kbd>Shift</kbd> + <kbd>Backspace</kbd></td><td>Delete the selected way</td></tr>
   <tr><td><kbd>-</kbd></td><td>Take the node out of this way only</td></tr>
   <tr><td><kbd>O</kbd></td><td>Replace the node with a new one at the mouse</td></tr>
-  <tr><td><kbd>J</kbd></td><td>Join the node or point to what is under it</td></tr>
+  <tr><td><kbd>J</kbd></td><td>Join the node or point to what is under it, or to all the nodes at its place, which have a pale red circle. The oldest node stays.</td></tr>
   <tr><td><kbd>Shift</kbd> + <kbd>J</kbd></td><td>Separate the way from the other ways at the node</td></tr>
   <tr><td><kbd>X</kbd></td><td>Split the way at the selected node</td></tr>
   <tr><td><kbd>J</kbd> with several ways selected</td><td>Merge the ways that meet at their ends</td></tr>
@@ -157,4 +157,5 @@
   <tr><td><kbd>S</kbd></td><td>Save your changes</td></tr>
   <tr><td><kbd>C</kbd></td><td>Close the changeset. The next save then asks for a new comment.</td></tr>
 </table>
+<p>Before saving, Potlatch 4 lists problems in the objects you created or changed: nodes at the same place, ways with fewer than 2 different nodes, and ways with more than 2,000 nodes, which can't be saved. Click a problem to select its object, or save anyway.</p>
 <p>Saves are added to the same changeset while it is open. Check <b>Close changeset</b> when saving to close it each time. If another mapper changed the same object, Potlatch 4 asks what to do.</p>

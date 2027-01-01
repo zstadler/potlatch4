@@ -40,6 +40,44 @@ describe('Saving (Potlatch 3 XMLConnection)', () => {
     expect(up.hasChanges()).toBe(true);
   });
 
+  it('finds nodes at the same place, of which at least one or its way is new or changed, and gives the oldest', () => {
+    const g = small();
+    const undo = new UndoStack();
+    g.loadJSON({ elements: [{ type: 'node', id: 6, lat: 0, lon: 0.001, version: 1 }, { type: 'node', id: 7, lat: 0, lon: 0.001, version: 1 }] });
+    const up = uploader(g);
+    const found = () => up.problems().map(p => [p.kind, p.entity.id, p.nodes.map(n => n.id)]);
+    expect(found()).toEqual([]);
+    g.ways.get(10)!.setTag('name', 'A', undo.addAction);
+    expect(found()).toEqual([['sameplace', 2, [2, 6, 7]]]);
+    undo.undo();
+    g.nodes.get(7)!.remove(undo.addAction);
+    expect(found()).toEqual([]);
+    const poi = g.createNode({ amenity: 'bench' }, 0.001, 0, undo.addAction);
+    const other = g.createNode({}, 0.5, 0.5, undo.addAction);
+    const last = g.createNode({}, 0.5, 0.5, undo.addAction);
+    expect(found()).toEqual([['sameplace', 5, [5, poi.id]], ['sameplace', other.id, [other.id, last.id]]]);
+    poi.setLatLon(0.001, 0.0001, undo.addAction);
+    last.remove(undo.addAction);
+    expect(found()).toEqual([]);
+    g.loadJSON({ elements: [{ type: 'node', id: 8, lat: 0.5, lon: 0.5, version: 1 }] });
+    expect(found()).toEqual([['sameplace', 8, [other.id, 8]]]);
+  });
+
+  it('finds new and changed ways with fewer than two different nodes or more than 2,000', () => {
+    const g = small();
+    const undo = new UndoStack();
+    g.loadJSON({ elements: [{ type: 'way', id: 12, nodes: [1] }] });
+    const up = uploader(g);
+    expect(up.problems()).toEqual([]);
+    const n = g.nodes.get(1)!;
+    const short = g.createWay({}, [n, n], undo.addAction);
+    const nodes = Array.from({ length: 2001 }, (_, i) => g.createNode({}, 1, i / 1000, undo.addAction));
+    const full = g.createWay({}, nodes.slice(1), undo.addAction);
+    const long = g.createWay({}, nodes, undo.addAction);
+    expect(full.nodes).toHaveLength(2000);
+    expect(up.problems().map(p => [p.kind, p.entity.id, p.nodes.length])).toEqual([['fewnodes', short.id, 2], ['manynodes', long.id, 2001]]);
+  });
+
   it('writes created, modified and deleted objects in the order the server needs, without discarded tags', () => {
     const g = small();
     const undo = new UndoStack();
