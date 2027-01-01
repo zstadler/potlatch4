@@ -18,7 +18,8 @@ function setup() {
   } as unknown as Renderer;
   const map: EditorMap = {
     toLatLon: (x, y) => ({ lat: -y * PIXEL, lon: x * PIXEL }), toPoint: (lat, lon) => ({ x: lon / PIXEL, y: -lat / PIXEL }),
-    bounds: () => ({ west: 0, south: -800 * PIXEL, east: 1000 * PIXEL, north: 0 }), isEditable: () => true, panTo: vi.fn(), redraw: vi.fn(), redrawDrag: vi.fn(), ignorePress: vi.fn()
+    bounds: () => ({ west: 0, south: -800 * PIXEL, east: 1000 * PIXEL, north: 0 }), isEditable: () => true, panTo: vi.fn(), redraw: vi.fn(), redrawDrag: vi.fn(), ignorePress: vi.fn(),
+    layerObjectAt: () => null, layerOf: () => null, redrawLayers: vi.fn()
   };
   const c = new EditController(graph, undo, renderer, map);
   const done = (action: { doAction(): number }) => { action.doAction(); };

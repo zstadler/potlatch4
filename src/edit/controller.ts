@@ -2,6 +2,8 @@ import {
   BeginWayAction, CompositeUndoableAction, CreateEntityAction, CreatePOIAction, JoinNodeAction, MergeNodesAction, MergeWaysAction, MoveWayAction,
   ReplaceNodeWithNewAction, SplitWayAction, UndoStack, UnjoinNodeAction, type Perform
 } from '../osm/actions';
+import type { Layer } from '../layers/layers';
+import { MoveFromLayerAction, type LayerObject } from '../layers/move';
 import { Entity, Graph, Node, Relation, Way, type JsonElement, type Tags } from '../osm/model';
 import { multipolygonMembers, type MultipolygonMembers } from '../osm/multipolygon';
 import { RevertAction } from '../osm/revert';
@@ -39,6 +41,12 @@ export interface EditorMap {
   redrawDrag(): void;
   /** Do not pass on the release of a mouse button that is pressed now. */
   ignorePress(): void;
+  /** The object of a layer at map pixels, in layers whose objects a click selects or in `all`. */
+  layerObjectAt(x: number, y: number, all: boolean): LayerObject | null;
+  /** The layer that an object is in, or null for the OSM data. */
+  layerOf(entity: Entity): Layer | null;
+  /** Redraw the layers. */
+  redrawLayers(): void;
 }
 
 /** Pixels from the last node drawn within which a click counts as a click on it. */
@@ -47,6 +55,11 @@ const DOUBLE_CLICK_TOLERANCE = 3;
 /** Ctrl+click on a Mac is a right click, so Cmd does there what Ctrl does elsewhere. */
 function ctrl(e: { ctrlKey: boolean; metaKey?: boolean }): boolean {
   return e.ctrlKey || !!e.metaKey;
+}
+
+/** Whether a click moves an object of a layer into the OSM data: with Alt, or with Ctrl and Shift where Alt+click moves windows. */
+function pulls(e: MapMouseEvent): boolean {
+  return e.altKey || (ctrl(e) && e.shiftKey);
 }
 
 /**
@@ -92,6 +105,12 @@ export class EditController {
   simplifyTolerance = 0.00005;
   /** The last mouse position, for keys that act at the mouse (Potlatch 3 layer.mouseX/mouseY). */
   mouse = { x: 0, y: 0 };
+  /** The object of a layer that the mouse was pressed on, and the press. */
+  private pressed: { object: LayerObject; event: MapMouseEvent } | null = null;
+  /** The layers that show selected objects. */
+  private shownLayers = new Set<Renderer>();
+  /** What draws the objects being dragged. */
+  dragRenderers = new Set<Renderer>();
 
   /** Create the controller with nothing selected. */
   constructor(graph: Graph, undo: UndoStack, renderer: Renderer, map: EditorMap) {
@@ -139,8 +158,56 @@ export class EditController {
   /** Pass a mouse event to the current state. Returns whether the mouse now draws, instead of moving the map. */
   mouseEvent(e: MapMouseEvent, entity: Entity | null): boolean {
     this.mouse = { x: e.x, y: e.y };
+    if (e.type === 'down') {
+      const object = entity || !this.usesLayers ? null : this.map.layerObjectAt(e.x, e.y, pulls(e));
+      this.pressed = object && { object, event: e };
+    }
+    if (this.pressed && e.type !== 'move') {
+      if (e.type === 'up' && this.usesLayers && !this.pressed.object.entity.deleted) this.setState(this.clickLayer(this.pressed.object, this.pressed.event));
+      return false;
+    }
     this.setState(this.state.processMouseEvent(e, entity));
     return this.state instanceof DrawRectangle || this.state instanceof SelectArea;
+  }
+
+  /** Whether a click can select or move an object of a layer. Drawing goes on over it, as in Potlatch 3. */
+  get usesLayers(): boolean {
+    return !(this.state instanceof DrawWay || this.state instanceof Measurement || this.state instanceof SelectedParallelWay);
+  }
+
+  /** The data that an object is in: the OSM data or a layer's. */
+  graphOf(entity: Entity): Graph {
+    return this.map.layerOf(entity)?.renderer.graph ?? this.graph;
+  }
+
+  /** What draws an object. */
+  rendererOf(entity: Entity): Renderer {
+    return this.map.layerOf(entity)?.renderer ?? this.renderer;
+  }
+
+  /**
+   * The state after a click on an object of a layer: it is moved into the OSM data, or with Ctrl added to the
+   * selection or taken out of it, or selected (Potlatch 3 ControllerState.sharedMouseEvents).
+   */
+  private clickLayer(object: LayerObject, event: MapMouseEvent): ControllerState {
+    const { selection } = this.state;
+    if (pulls(event)) return this.moveFromLayer(object, event.altKey && ctrl(event) ? selection.filter(e => !this.map.layerOf(e)) : []);
+    if (!ctrl(event)) return this.findStateForSelection([object.entity]);
+    return this.findStateForSelection(selection.includes(object.entity) ? selection.filter(e => e !== object.entity) : [...selection, object.entity]);
+  }
+
+  /**
+   * Move an object of a layer, with the selected ones of the same layer, into the OSM data, and select the new ones with
+   * `others`. Each is an undo step, as in Potlatch 3.
+   */
+  private moveFromLayer({ entity, layer }: LayerObject, others: Entity[]): ControllerState {
+    const objects = this.state.selection.filter((e): e is Node | Way => this.map.layerOf(e) === layer && !(e instanceof Relation));
+    const moved = [...new Set([...objects, entity])].map(e => {
+      const action = new MoveFromLayerAction(e, this.graph);
+      this.undo.addAction(action);
+      return action.moved;
+    });
+    return this.findStateForSelection([...others, ...moved]);
   }
 
   /** Undo the last action, as the Z key does. */
@@ -189,7 +256,7 @@ export class EditController {
   /** Make the selected areas round as one action (Potlatch 3 Toolbox.doCircularise). */
   circulariseSelection(): void {
     const undo = new CompositeUndoableAction('Make objects circular');
-    for (const w of this.selectedWays) circularise(w, this.createNode, undo.push);
+    for (const w of this.selectedWays) circularise(w, (tags, lat, lon, p) => this.graphOf(w).createNode(tags, lat, lon, p), undo.push);
     this.undo.addAction(undo);
   }
 
@@ -255,11 +322,17 @@ export class EditController {
   /** Show the current state's selection on the map, and report it. */
   showSelection(): void {
     const s = this.state;
-    const sel = this.renderer.selection;
-    sel.selected = s.selection[0] ?? null;
-    sel.multiple = s.selection.slice(1);
-    sel.way = s.shownWay;
-    sel.hoverWay = s.hoverWay;
+    const before = this.shownLayers;
+    this.shownLayers = new Set(s.selection.map(e => this.rendererOf(e)).filter(r => r !== this.renderer));
+    for (const renderer of new Set([this.renderer, ...before, ...this.shownLayers])) {
+      const sel = renderer.selection;
+      const own = s.selection.filter(e => this.rendererOf(e) === renderer);
+      sel.selected = own[0] ?? null;
+      sel.multiple = own.slice(1);
+      sel.way = own.length > 0 || renderer === this.renderer ? s.shownWay : null;
+      sel.hoverWay = s.hoverWay;
+    }
+    if (before.size > 0 || this.shownLayers.size > 0) this.map.redrawLayers();
     this.map.redraw();
     this.map.redrawDrag();
     this.onSelectionChange(s.selection);
@@ -270,21 +343,31 @@ export class EditController {
    * only them.
    */
   startDrag(entities: Entity[]): void {
-    const dragged = this.renderer.dragged;
     for (const e of entities) {
-      dragged.add(e);
-      if (e instanceof Way) for (const n of e.nodes) dragged.add(n);
+      const renderer = this.rendererOf(e);
+      this.dragRenderers.add(renderer);
+      renderer.dragged.add(e);
+      if (e instanceof Way) for (const n of e.nodes) renderer.dragged.add(n);
     }
-    this.map.redraw();
+    this.redrawDragged();
   }
 
   /** Draw the dragged entities with the others again. */
   endDrag(): void {
-    if (this.renderer.dragged.size === 0) return;
-    this.renderer.dragged.clear();
-    this.renderer.dragOffset = { x: 0, y: 0 };
-    this.map.redraw();
+    if (this.dragRenderers.size === 0) return;
+    for (const renderer of this.dragRenderers) {
+      renderer.dragged.clear();
+      renderer.dragOffset = { x: 0, y: 0 };
+    }
+    this.redrawDragged();
+    this.dragRenderers.clear();
     this.map.redrawDrag();
+  }
+
+  /** Redraw the data, and the layers if objects of theirs are dragged. */
+  private redrawDragged(): void {
+    this.map.redraw();
+    if ([...this.dragRenderers].some(r => r !== this.renderer)) this.map.redrawLayers();
   }
 
   /** The lat/lon at the last mouse position. */
@@ -484,7 +567,7 @@ export abstract class ControllerState {
     const undo = new CompositeUndoableAction('Repeat relations');
     const added = new Set<Relation>();
     for (const { relation, role } of list) {
-      if (relation.deleted || added.has(relation) || relation.findEntityMemberIndex(entity) !== -1) continue;
+      if (relation.deleted || added.has(relation) || relation.graph !== this.controller.graphOf(entity) || relation.findEntityMemberIndex(entity) !== -1) continue;
       relation.appendMember({ type: entity.type, ref: entity.id, role }, undo.push);
       added.add(relation);
     }
@@ -569,7 +652,7 @@ export class SelectedWay extends ControllerState {
       return new DrawWay(this.controller.graph.createWay({}, [entity], this.addAction), true, false);
     } else if (event.type === 'down' && entity instanceof Way && focus === way && event.shiftKey) {
       return new DragWayNode(way, -1, event, true);
-    } else if (event.type === 'down' && entity instanceof Node && focus !== way && event.shiftKey) {
+    } else if (event.type === 'down' && entity instanceof Node && focus !== way && event.shiftKey && !this.controller.map.layerOf(way)) {
       way.insertNodeAtClosestPosition(entity, false, this.addAction);
       return this;
     } else if (event.type === 'down' && ctrl(event) && !event.altKey && entity && entity !== way) {
@@ -580,18 +663,22 @@ export class SelectedWay extends ControllerState {
     return this.sharedMouseEvents(event, entity) ?? this;
   }
 
-  /** "/" cycles ways, Shift+Delete deletes, N goes to the other end, P draws a parallel way, Q makes right-angled, V reverses, Y simplifies, "," and "." select a node. */
+  /** "/" cycles ways, Shift+Delete deletes, N goes to the other end, P draws a parallel way, Q makes right-angled, V reverses, Y simplifies, "," and "." select a node. In a layer, only "/", Shift+Delete and R work, as in Potlatch 3. */
   override processKeyboardEvent(event: KeyboardEvent): ControllerState | null {
     switch (event.code) {
       case 'Slash': return this.cycleWays();
-      case 'Comma':
-      case 'Period': return new SelectedWayNode(this.initWay, this.initIndex);
       case 'Backspace':
       case 'Delete': if (event.shiftKey) return this.deleteWay(); break;
     }
+    if (event.keyCode === 82) {
+      if (event.shiftKey) this.repeatRelations(this.initWay);
+      else this.repeatTags(this.initWay);
+      return this;
+    }
+    if (this.controller.map.layerOf(this.initWay)) return this.sharedKeyboardEvents(event);
+    if (event.code === 'Comma' || event.code === 'Period') return new SelectedWayNode(this.initWay, this.initIndex);
     switch (event.keyCode) {
       case 78: this.otherEnd(); return this;
-      case 82: if (event.shiftKey) this.repeatRelations(this.initWay); else this.repeatTags(this.initWay); return this;
       case 80: return new SelectedParallelWay(this.initWay);
       case 81: this.makeRightAngled(this.initWay); return this;
       case 86: this.initWay.reverseNodes(this.addAction); return this;
@@ -603,7 +690,7 @@ export class SelectedWay extends ControllerState {
   /** Select the next way at the clicked point. */
   private cycleWays(): ControllerState {
     if (!this.clicked || (this.wayList && this.wayList.length < 2)) return this;
-    let list = this.wayList ?? [this.initWay, ...this.controller.renderer.waysAt(this.clicked.x, this.clicked.y, this.initWay)];
+    let list = this.wayList ?? [this.initWay, ...this.controller.rendererOf(this.initWay).waysAt(this.clicked.x, this.clicked.y, this.initWay)];
     list = [...list.slice(1), list[0]];
     const index = list[0].nodes.indexOf(this.initWay.nodes[this.initIndex]);
     return new SelectedWay(list[0], this.clicked, list, index);
@@ -654,19 +741,20 @@ abstract class SelectedNode extends ControllerState {
     const node = this.selectedNode;
     const c = this.controller;
     const p = c.map.toPoint(node.lat, node.lon);
-    for (const n of c.graph.nodes.values()) {
+    const graph = c.graphOf(node);
+    for (const n of graph.nodes.values()) {
       if (n.deleted || n.hasParentWays || n === node || (this.selectedWay && n.parents.has(this.selectedWay))) continue;
       const q = c.map.toPoint(n.lat, n.lon);
       if (Math.abs(q.x - p.x) <= 10 && Math.abs(q.y - p.y) <= 10) return this.doMergeNodes(n);
     }
-    const ways = c.renderer.waysAt(p.x, p.y, this.selectedWay);
+    const ways = c.rendererOf(node).waysAt(p.x, p.y, this.selectedWay);
     for (const w of ways) {
       for (const n of w.nodes) {
         const q = c.map.toPoint(n.lat, n.lon);
         if (n !== node && Math.abs(q.x - p.x) + Math.abs(q.y - p.y) < 10) return this.doMergeNodes(n);
       }
     }
-    const dupes = c.graph.nodesAtPosition(node.lat, node.lon).filter(n => n !== node);
+    const dupes = graph.nodesAtPosition(node.lat, node.lon).filter(n => n !== node);
     if (dupes.length > 0 || ways.length > 0) c.undo.addAction(new JoinNodeAction(node, dupes, ways));
     return this;
   }
@@ -851,7 +939,7 @@ export class SelectedPOINode extends SelectedNode {
   override processMouseEvent(event: MapMouseEvent, entity: Entity | null): ControllerState {
     if (event.type === 'move') return this;
     if (event.type === 'down' && ctrl(event) && !event.altKey && entity && entity !== this.initNode) return new SelectedMultiple([this.initNode, entity]);
-    if (event.type === 'down' && event.shiftKey && !entity && this.controller.map.isEditable()) return new DrawRectangle(this.initNode, event);
+    if (event.type === 'down' && event.shiftKey && !entity && this.controller.map.isEditable() && !this.controller.map.layerOf(this.initNode)) return new DrawRectangle(this.initNode, event);
     if (event.type === 'up' && entity === this.initNode) return this;
     return this.sharedMouseEvents(event, entity) ?? this;
   }
@@ -989,10 +1077,11 @@ export class SelectedMultiple extends ControllerState {
     return this.controller.findStateForSelection(waylist);
   }
 
-  /** What H makes a multipolygon of, or null when the selection is not only areas, one in another. */
+  /** What H makes a multipolygon of, or null when the selection is not only areas of the same data, one in another. */
   multipolygonMembers(): MultipolygonMembers | null {
     const areas = this.selection.filter((e): e is Way => e instanceof Way && e.isArea());
-    return areas.length === this.selection.length ? multipolygonMembers(areas) : null;
+    const c = this.controller;
+    return areas.length === this.selection.length && new Set(areas.map(w => c.graphOf(w))).size === 1 ? multipolygonMembers(areas) : null;
   }
 
   /**
@@ -1011,7 +1100,7 @@ export class SelectedMultiple extends ControllerState {
     if (relation) {
       for (const m of inners) relation.appendMember(m, undo.push);
     } else {
-      this.controller.graph.createRelation({ ...outer.tags, type: 'multipolygon' }, [{ type: outer.type, ref: outer.id, role: 'outer' }, ...inners], undo.push);
+      this.controller.graphOf(outer).createRelation({ ...outer.tags, type: 'multipolygon' }, [{ type: outer.type, ref: outer.id, role: 'outer' }, ...inners], undo.push);
       for (const k of Object.keys(outer.tags)) outer.setTag(k, null, undo.push);
     }
     this.controller.undo.addAction(undo);
@@ -1263,7 +1352,7 @@ export class DragSelection extends ControllerState {
       if (this.dragstate === 'notMoved' && ((Math.abs(this.down.x - event.x) < DRAG_TOLERANCE && Math.abs(this.down.y - event.y) < DRAG_TOLERANCE) || Date.now() - this.enterTime < 300)) return this;
       if (this.dragstate === 'notMoved') c.startDrag(this.selection);
       this.dragstate = 'dragging';
-      c.renderer.dragOffset = { x: event.x - this.down.x, y: event.y - this.down.y };
+      for (const renderer of c.dragRenderers) renderer.dragOffset = { x: event.x - this.down.x, y: event.y - this.down.y };
       c.map.redrawDrag();
     }
     return this;
@@ -1399,8 +1488,9 @@ export class SelectedParallelWay extends ControllerState {
   override enterState(): void {
     const c = this.controller;
     this.selection = [this.originalWay];
-    const nodes = this.placesAt(0).map(p => c.createNode({}, p.lat, p.lon, this.action.push));
-    this.way = c.graph.createWay({}, this.originalWay.isArea() ? [...nodes, nodes[0]] : nodes, this.action.push);
+    const graph = c.graphOf(this.originalWay);
+    const nodes = this.placesAt(0).map(p => graph.createNode({}, p.lat, p.lon, this.action.push));
+    this.way = graph.createWay({}, this.originalWay.isArea() ? [...nodes, nodes[0]] : nodes, this.action.push);
     const { lat, lon } = c.mouseLatLon();
     this.follow(lat, lon);
     c.startDrag([this.way]);

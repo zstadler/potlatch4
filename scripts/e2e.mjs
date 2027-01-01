@@ -3582,7 +3582,10 @@ try {
     };
     const dialog = () => ev(() => document.querySelector('dialog[open]')?.innerText ?? null);
     const answer = async label => {
-      await ev(l => [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent === l).click(), label);
+      await ev(l => {
+        if (l === 'Yes') document.getElementById('status').textContent = 'Downloading...';
+        [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent === l).click();
+      }, label);
       await o.waitForFunction(() => document.getElementById('status').textContent !== 'Downloading...');
       await tick();
     };
@@ -4046,7 +4049,7 @@ try {
     };
     /** The layers in the dialog: whether shown, name, style and address. */
     const rows = () => ev(() => [...document.querySelectorAll('.ly-dialog tbody tr')].map(tr => {
-      const [show, name] = tr.querySelectorAll('input');
+      const [show, , name] = tr.querySelectorAll('input');
       return [show.checked, name.value, tr.querySelector('select').selectedOptions[0].text, name.title].join();
     }));
     /** How many pixels of the layers are drawn, and the colour of the one at a place. */
@@ -4107,7 +4110,7 @@ try {
 
     const rename = async name => {
       await ev(n => {
-        const input = document.querySelectorAll('.ly-dialog tbody tr')[1].querySelectorAll('input')[1];
+        const input = document.querySelectorAll('.ly-dialog tbody tr')[1].querySelectorAll('input')[2];
         input.value = n;
         input.dispatchEvent(new Event('change'));
       }, name);
@@ -4182,6 +4185,209 @@ try {
     check('Zoom to closes the dialog and shows the layer, and layers follow the map', away === 0 && near.count > 0 && inside && await ev(() => !document.querySelector('dialog')), JSON.stringify([away, near, inside]));
     await o.keyboard.press('d');
     check('D dims the data and not the layers', await ev(() => [window.p4.view.canvas.style.opacity, window.p4.view.layerCanvas.style.opacity].join()) === '0.3,');
+    await o.close();
+  }
+  {
+    const { p: o } = await open('?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165');
+    const ev = (f, ...args) => o.evaluate(f, ...args);
+    const map = await (await o.$('#map')).boundingBox();
+    await ev(async text => {
+      window.layer = await window.p4.layers.add('plan.osm', '', [{ size: text.length, read: async () => new TextEncoder().encode(text) }], null);
+    }, '<osm><node id="1" lat="31.7779" lon="35.2150"/><node id="2" lat="31.7779" lon="35.2156"/><node id="3" lat="31.7774" lon="35.2156"><tag k="barrier" v="gate"/></node>'
+      + '<way id="4"><nd ref="1"/><nd ref="2"/><tag k="highway" v="service"/><tag k="name" v="New"/></way><way id="5"><nd ref="2"/><nd ref="3"/><tag k="highway" v="path"/></way>'
+      + '<node id="6" lat="31.79" lon="35.21"><tag k="natural" v="spring"/></node><node id="7" lat="31.79" lon="35.22"/><node id="8" lat="31.79" lon="35.23"/><node id="9" lat="31.8" lon="35.23"/><way id="10"><nd ref="7"/><nd ref="8"/><nd ref="9"/><nd ref="7"/></way></osm>');
+    await ev(() => window.p4.ready());
+    /** A place in the window on a way of the layer that no OSM object covers, and the id of the way. */
+    const place = tag => ev(k => {
+      const { view, renderer } = window.p4;
+      const way = [...window.layer.renderer.graph.ways.values()].find(w => w.tags.highway === k);
+      const [a, b] = way.nodes.map(n => view.toPoint(n.lat, n.lon));
+      for (let t = 0.2; t < 0.8; t += 0.02) {
+        const [x, y] = [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t];
+        if (!renderer.hitTest(x, y)) return { x, y };
+      }
+      return null;
+    }, tag);
+    const go = ({ x, y }) => o.mouse.move(map.x + x, map.y + y);
+    const click = async (at, keys = []) => {
+      for (const k of keys) await o.keyboard.down(k);
+      await go(at);
+      await o.mouse.down();
+      await o.mouse.up();
+      for (const k of keys) await o.keyboard.up(k);
+      await ev(() => window.p4.ready());
+      await new Promise(r => setTimeout(r, 50));
+    };
+    const press = async (key, shift = false) => {
+      if (shift) await o.keyboard.down('Shift');
+      await o.keyboard.press(key);
+      if (shift) await o.keyboard.up('Shift');
+      await ev(() => window.p4.ready());
+      await new Promise(r => setTimeout(r, 50));
+    };
+    const now = () => ev(() => {
+      const { controller, undo } = window.p4;
+      const { graph } = window.layer.renderer;
+      const inLayer = e => graph.entity(e.type, e.id) === e;
+      const names = list => list.map(e => e.tags.highway ?? null);
+      const { selection } = controller.state;
+      return { state: controller.state.constructor.name, tags: names(selection.filter(e => !inLayer(e))), layer: names(selection.filter(inLayer)).join(), undo: undo.undoActions.length,
+        ways: [...window.layer.renderer.graph.ways.values()].filter(w => !w.deleted).length };
+    });
+    const panel = () => ev(() => [...document.querySelectorAll('#sidebar .tv-compare tbody tr')].map(r => [...r.cells].map(c => `${c.innerText}${c.className ? `(${c.className})` : ''}`).join(',')));
+    const service = await place('service');
+    const path = await place('path');
+    await click(service);
+    const plain = await now();
+    await press('z');
+    check('a click on a layer whose objects are not selected draws a way, as on empty map', plain.state === 'DrawWay' && plain.layer === '' && (await now()).state === 'NoSelection', JSON.stringify(plain));
+
+    await o.click('#background-options');
+    await o.click('#vector-file');
+    await ev(() => document.querySelector('.ly-dialog tbody input[aria-label=Select]').click());
+    await ev(() => [...document.querySelectorAll('.ly-dialog button')].find(b => b.textContent === 'Close').click());
+    await o.click('#background-options');
+    /** The colour of the layer beside the line of a way. */
+    const beside = at => ev(({ x, y }) => [...window.p4.view.layerCanvas.getContext('2d').getImageData(x, y - 5, 1, 1).data].join(), at);
+    const dull = await beside(service);
+    await go(service);
+    await ev(() => window.p4.ready());
+    const hovered = [await beside(service), await o.$eval('#map canvas', c => c.style.cursor)];
+    await go({ x: 20, y: 20 });
+    await ev(() => window.p4.ready());
+    check('an object of a layer is highlighted under the mouse', hovered[0] !== dull && hovered[1] === 'pointer' && await beside(service) === dull, JSON.stringify([dull, hovered]));
+    await click(service);
+    const picked = await now();
+    const lit = await beside(service);
+    await ev(() => window.p4.tagViewer.selectAdvancedPanel());
+    const field = await o.$('#sidebar input[data-key=name][data-field=value]');
+    const had = await field.evaluate(i => i.value);
+    await field.evaluate(i => { i.focus(); i.select(); });
+    await o.keyboard.type('Better');
+    await o.keyboard.press('Enter');
+    await new Promise(r => setTimeout(r, 100));
+    const named = () => ev(() => [[...window.layer.renderer.graph.ways.values()].find(w => w.tags.highway === 'service').tags.name, document.querySelector('#sidebar input[data-key=name][data-field=value]')?.value, document.getElementById('save').disabled].join());
+    const edited = await named();
+    await o.click('#undo');
+    await new Promise(r => setTimeout(r, 100));
+    check('with Select, a click on an object of a layer shows its tags, which can be edited and undone', picked.layer === 'service' && picked.undo === 0 && had === 'New' && lit !== dull && edited === 'Better,Better,true' && await named() === 'New,New,true', JSON.stringify([picked, had, lit, edited, await named()]));
+    await click(path, ['Control']);
+    const two = await ev(() => [document.querySelectorAll('#sidebar .tv-relations').length, document.querySelector('#sidebar input[data-key=highway]')?.value].join());
+    const drawn = await beside(service);
+    await o.click('.tb-row button');
+    await ev(() => window.p4.ready());
+    const gone = [(await now()).ways, await beside(service)];
+    await press('z');
+    check('Ctrl+click selects several objects of a layer, and the toolbox changes them there', two.startsWith('1,') && drawn === lit && gone[0] === 1 && gone[1] !== lit && (await now()).ways === 3 && await beside(service) === dull, JSON.stringify([two, drawn, gone]));
+
+    const others = await ev(road => {
+      const { controller, graph } = window.p4;
+      const { nodes, ways } = window.layer.renderer.graph;
+      const spring = [...nodes.values()].find(n => n.tags.natural);
+      controller.select([graph.ways.get(road), spring]);
+      const fresh = document.querySelector('.tv-compare .tv-new').innerText;
+      controller.select([graph.ways.get(road), spring, [...ways.values()][0]]);
+      return [fresh, document.querySelectorAll('#sidebar .tv-tags').length, document.querySelector('.tv-relations') === null].join();
+    }, 4719645);
+    check('the panel marks tags that the OSM object does not have, and edits the tags of objects in different data together', others === 'spring,1,true', others);
+    await ev(() => {
+      const way = [...window.layer.renderer.graph.ways.values()].find(w => w.tags.highway === 'service');
+      window.p4.controller.select([way]);
+    });
+    await ev(() => [...document.querySelectorAll('#sidebar .tv-links a')].find(a => a.textContent === 'Add to').click());
+    const loadable = await ev(() => [...document.querySelectorAll('dialog button')].find(b => b.textContent === 'Load Relation...').disabled);
+    await ev(() => [...document.querySelectorAll('dialog button')].find(b => b.textContent === 'New Relation...').click());
+    await new Promise(r => setTimeout(r, 100));
+    const related = await ev(() => [window.layer.renderer.graph.relations.size, [...window.p4.graph.relations.values()].filter(r => r.id < 0).length, document.querySelectorAll('dialog[open] .tv-editor').length].join());
+    await ev(() => document.querySelector('dialog[open]').close());
+    await press('z');
+    check('a new relation of an object of a layer is in the layer', loadable && related === '1,0,1', JSON.stringify([loadable, related]));
+
+    const road = await ev(() => {
+      const { view, renderer, graph } = window.p4;
+      for (const w of graph.ways.values()) {
+        if (!w.tags.highway || !w.tags.name || w.isArea()) continue;
+        for (let i = 1; i < w.nodes.length; i++) {
+          const [a, b] = [w.nodes[i - 1], w.nodes[i]].map(n => view.toPoint(n.lat, n.lon));
+          const at = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          if (at.x > 100 && at.x < 900 && at.y > 100 && at.y < 600 && renderer.hitTest(at.x, at.y) === w) return { ...at, highway: w.tags.highway, name: w.tags.name };
+        }
+      }
+      return null;
+    });
+    await click(service);
+    await click(road, ['Control']);
+    const compared = await panel();
+    const rowOf = (rows, key) => rows.find(r => r.startsWith(`${key},`));
+    await ev(() => [...document.querySelectorAll('.tv-compare button')].find(b => b.title === 'Copy name to the OSM object').click());
+    await new Promise(r => setTimeout(r, 100));
+    const [merged, after] = [await panel(), await now()];
+    await press('z');
+    check('Ctrl+click compares the tags with those of an OSM object, and << copies one tag as one undo step', rowOf(compared, 'name') === `name,${road.name},<<,New(tv-conflict)` && rowOf(merged, 'name') === 'name,New,,New(tv-same)'
+      && after.undo === 1 && after.layer === 'service' && rowOf(await panel(), 'name') === rowOf(compared, 'name'), JSON.stringify([compared, rowOf(merged, 'name'), after]));
+
+    await click(service, ['Alt']);
+    const copied = await now();
+    await click(path, ['Control', 'Shift']);
+    const both = await now();
+    const joined = await ev(() => {
+      const [w] = window.p4.controller.state.selection;
+      return [w.nodes[0].parentWays.length, w.nodes[1].tags.barrier, document.querySelector('#sidebar .tv-compare') === null];
+    });
+    check('Alt+click, or Ctrl+Shift+click, moves an object of a layer into the OSM data, joined to those before it', copied.tags.join() === 'service' && copied.undo === 1 && copied.ways === 2
+      && both.tags.join() === 'path' && both.undo === 2 && both.ways === 1 && joined.join() === '2,gate,true' && await o.$eval('#save', b => !b.disabled), JSON.stringify([copied, both, joined]));
+    await press('z');
+    await press('z');
+    const undone = await now();
+    const clean = await o.$eval('#save', b => b.disabled);
+    await click(service);
+    await press('z', true);
+    await new Promise(r => setTimeout(r, 100));
+    const redone = await now();
+    await press('z');
+    check('undo puts the objects back into the layer, and redo takes the selected one out again', undone.ways === 3 && undone.undo === 0 && clean && redone.ways === 2 && redone.layer === '' && (await now()).ways === 3, JSON.stringify([undone, clean, redone]));
+
+    await click(road);
+    await click(service, ['Control']);
+    const before = await now();
+    await ev(() => window.p4.layers.setVisible(window.layer, false));
+    const hidden = await now();
+    await ev(() => window.p4.layers.setVisible(window.layer, true));
+    check('hiding the layer leaves only the OSM object selected', before.layer === 'service' && hidden.layer === '' && hidden.tags.join() === road.highway, JSON.stringify([before, hidden]));
+    await click(road);
+    await click(service, ['Control']);
+    const line = at => ev(({ x, y }) => {
+      const { layerCanvas, dragCanvas } = window.p4.view;
+      return [layerCanvas, dragCanvas].map(c => [...c.getContext('2d').getImageData(x - 1, y - 2, 3, 5).data].some((v, i) => i % 4 === 3 && v > 0));
+    }, at);
+    const north = () => ev(() => {
+      const way = [...window.layer.renderer.graph.ways.values()].find(w => w.tags.highway === 'service');
+      return [way.nodes[0].lat, window.p4.controller.state.selection[0].nodes[0].lat];
+    });
+    const atStart = [await north(), await line(service)];
+    await go(road);
+    await o.mouse.down();
+    await new Promise(r => setTimeout(r, 400));
+    await o.mouse.move(map.x + road.x, map.y + road.y + 60, { steps: 4 });
+    await new Promise(r => setTimeout(r, 200));
+    const during = [await line(service), await line({ x: service.x, y: service.y + 60 })];
+    await o.mouse.up();
+    await ev(() => window.p4.ready());
+    const dropped = [await north(), await line({ x: service.x, y: service.y + 60 }), (await now()).undo];
+    await press('z');
+    const shifts = dropped[0].map((lat, i) => atStart[0][i] - lat);
+    check('dragging an OSM object moves the selected objects of layers with it, as one undo step', atStart[1].join() === 'true,false' && during[0].join() === 'false,false' && during[1][1] && shifts[0] > 0 && Math.abs(shifts[0] - shifts[1]) < 1e-6
+      && dropped[1].join() === 'true,false' && dropped[2] === 1 && (await north()).join() === atStart[0].join(), JSON.stringify([atStart, during, dropped, shifts]));
+    await ev(() => window.p4.controller.select([]));
+    await ev(() => window.p4.ready());
+    const from = await ev(() => window.p4.view.center());
+    await go(service);
+    await o.mouse.down();
+    await o.mouse.move(map.x + service.x + 60, map.y + service.y + 20, { steps: 4 });
+    await o.mouse.up();
+    await new Promise(r => setTimeout(r, 1000));
+    const to = await ev(() => window.p4.view.center());
+    check('dragging an object of a layer moves the map', to.lon < from.lon && (await now()).state === 'NoSelection' && (await now()).undo === 0, JSON.stringify([from, to]));
     await o.close();
   }
   {

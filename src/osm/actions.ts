@@ -29,6 +29,11 @@ export class UndoableAction {
   keeps(): Entity[] {
     return [];
   }
+
+  /** Whether the action changes an entity that passes `test`. */
+  affects(_test: (entity: Entity) => boolean): boolean {
+    return false;
+  }
 }
 
 /**
@@ -45,6 +50,11 @@ export class UndoableEntityAction extends UndoableAction {
     super();
     this.entity = entity;
     this.name = name;
+  }
+
+  /** Whether the entity passes `test`. */
+  override affects(test: (entity: Entity) => boolean): boolean {
+    return test(this.entity);
   }
 
   /** Mark the entity modified. */
@@ -88,6 +98,11 @@ export class CompositeUndoableAction extends UndoableAction {
 
   /** Add the actions; called once, on the first `doAction`. */
   protected build(): void {}
+
+  /** Whether one of the actions changes an entity that passes `test`. */
+  override affects(test: (entity: Entity) => boolean): boolean {
+    return this.actions.some(a => a.affects(test));
+  }
 
   /** Do all actions. If one fails, the ones before it are undone. */
   override doAction(): number {
@@ -134,7 +149,8 @@ export class CompositeUndoableAction extends UndoableAction {
 
 /** The actions that can be undone and redone (Potlatch 3 MainUndoStack). */
 export class UndoStack {
-  onChange: () => void = () => {};
+  /** Called after an action was done, undone or redone, or with null when all were forgotten. */
+  onChange: (action: UndoableAction | null) => void = () => {};
   private undoActions: UndoableAction[] = [];
   private redoActions: UndoableAction[] = [];
 
@@ -150,14 +166,14 @@ export class UndoStack {
     }
     this.undoActions.push(action);
     this.redoActions = [];
-    this.onChange();
+    this.onChange(action);
   };
 
   /** Forget all actions, after a save or a change made outside the stack (Potlatch 3 MainUndoStack.breakUndo). */
   breakUndo(): void {
     this.undoActions = [];
     this.redoActions = [];
-    this.onChange();
+    this.onChange(null);
   }
 
   /** The action that the next undo undoes. */
@@ -203,7 +219,7 @@ export class UndoStack {
       previous.undoAction();
       this.redoActions.push(previous);
     }
-    this.onChange();
+    this.onChange(action);
   }
 
   /** Redo the last undone action, and the action after it when this one creates a way that is still deleted. */
@@ -218,7 +234,7 @@ export class UndoStack {
       redoAction(next);
       this.undoActions.push(next);
     }
-    this.onChange();
+    this.onChange(action);
   }
 
   /**

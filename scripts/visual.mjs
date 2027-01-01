@@ -32,10 +32,11 @@ const VIEWS = {
   'my-backgrounds': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'layers': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'layers-dialog': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
+  'layer-tags': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165',
   'changes-problems': '?bg=none&fixture=test/fixtures/jerusalem.json&zoom=18&lat=31.7770&lon=35.2165'
 };
-/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox, the history, the user's own backgrounds, the layers or why changes were not applied. */
-const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog'], ['my-backgrounds', '.bd-dialog'], ['layers-dialog', '.ly-dialog'], ['changes-problems', '.ly-problems-dialog']]);
+/** Views whose screenshot is of a panel rather than the map: the tag panel, the toolbox, the history, the user's own backgrounds, the layers, tags compared with those in a layer or why changes were not applied. */
+const PANELS = new Map([['tag-panel', '#sidebar'], ['route-list', '#sidebar'], ['turn-restrictions-panel', '#sidebar'], ['toolbox', '.tb-panel'], ['history', '.hd-dialog'], ['my-backgrounds', '.bd-dialog'], ['layers-dialog', '.ly-dialog'], ['layer-tags', '#sidebar'], ['changes-problems', '.ly-problems-dialog']]);
 /** The history shown in the history view. */
 const HISTORY = [
   { version: 1, timestamp: '2026-01-02T03:04:05Z', changeset: 1, user: 'First mapper', lat: 31.7776, lon: 35.2162, tags: { shop: 'books' } },
@@ -101,6 +102,13 @@ const SETUP = {
   },
   'layers': openLayers,
   'layers-dialog': openLayers,
+  'layer-tags': async () => {
+    const { controller, graph, layers } = window.p4;
+    const file = '<osm><node id="1" lat="31.777" lon="35.2165"/><node id="2" lat="31.777" lon="35.217"/><way id="3"><nd ref="1"/><nd ref="2"/><tag k="highway" v="residential"/><tag k="maxspeed" v="30"/><tag k="name" v="New name"/></way></osm>';
+    const layer = await layers.add('survey.osm', '', [{ size: file.length, read: async () => new TextEncoder().encode(file) }], null);
+    const [entity] = layer.renderer.graph.ways.values();
+    controller.select([graph.ways.get(4719645), entity]);
+  },
   'my-backgrounds': () => {
     localStorage.setItem('potlatch4.backgrounds', JSON.stringify([{ name: 'Hiking map', url: 'https://example.org/tiles/{z}/{x}/{y}.png' }, { name: 'Survey 2026', url: 'https://example.org/wms?layers=survey&crs={proj}&bbox={bbox}' }]));
     document.getElementById('my-backgrounds').click();

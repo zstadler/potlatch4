@@ -1,7 +1,8 @@
 import { findSpare } from '../edit/shapes';
 import type { RuleSet } from '../mapcss/ruleset';
-import { Graph, type Node } from '../osm/model';
+import { Graph, Node, Way, type Entity } from '../osm/model';
 import { Renderer } from '../render/renderer';
+import type { LayerObject } from './move';
 import { readVector, type VectorFile } from './formats';
 
 /** Data from a file, shown below the OSM data (Potlatch 3 MapPaint and its Connection). */
@@ -12,6 +13,8 @@ export interface Layer {
   /** The stylesheet it is drawn with. */
   style: string;
   visible: boolean;
+  /** Whether a click selects its objects. */
+  selectable: boolean;
   renderer: Renderer;
 }
 
@@ -22,6 +25,7 @@ const DATA_STYLE = 'stylesheets/potlatch.css';
 /** The layers below the OSM data, the highest one first. A new one goes below the others, as in Potlatch 3. */
 export class Layers {
   list: Layer[] = [];
+  private hovered: LayerObject | null = null;
   private loadRuleset: (url: string) => Promise<RuleSet>;
   private onChange: () => void;
 
@@ -41,7 +45,7 @@ export class Layers {
     renderer.deleted = deleted;
     renderer.onImageLoad = this.onChange;
     renderer.setRuleset(await this.loadRuleset(style));
-    const layer = { name: this.unusedName(name), url, style, visible: true, renderer };
+    const layer = { name: this.unusedName(name), url, style, visible: true, selectable: false, renderer };
     this.list.push(layer);
     this.onChange();
     return layer;
@@ -57,6 +61,37 @@ export class Layers {
   /** Show or hide a layer. */
   setVisible(layer: Layer, visible: boolean): void {
     layer.visible = visible;
+    this.onChange();
+  }
+
+  /** Let clicks select the objects of a layer, or not. */
+  setSelectable(layer: Layer, selectable: boolean): void {
+    layer.selectable = selectable;
+    this.onChange();
+  }
+
+  /** The layer that an object is in, or null for the OSM data. */
+  layerOf(entity: Entity): Layer | null {
+    return this.list.find(l => l.renderer.graph.entity(entity.type, entity.id) === entity) ?? null;
+  }
+
+  /** The object of the highest layer at map pixels, a way for its nodes, in layers whose objects a click selects or in `all`. */
+  objectAt(x: number, y: number, all: boolean): LayerObject | null {
+    for (const layer of this.list) {
+      if (!layer.visible || !(all || layer.selectable)) continue;
+      const hit = layer.renderer.hitTest(x, y);
+      const entity = hit instanceof Node ? hit.parentWays[0] ?? hit : hit;
+      if (entity instanceof Node || entity instanceof Way) return { entity, layer };
+    }
+    return null;
+  }
+
+  /** Highlight the object under the mouse, if any. */
+  hover(object: LayerObject | null): void {
+    if (object?.entity === this.hovered?.entity) return;
+    if (this.hovered) this.hovered.layer.renderer.selection.hover = null;
+    if (object) object.layer.renderer.selection.hover = object.entity;
+    this.hovered = object;
     this.onChange();
   }
 

@@ -24,6 +24,8 @@ export class MapView {
   renderer: Renderer;
   /** Mouse events for editing: presses and releases on the map, and moves while pressed or over the map. Returns whether the mouse now draws. */
   onMouse!: (event: MapMouseEvent, entity: Entity | null) => boolean;
+  /** The mouse moved to a place without OSM data, or over an object (null). Returns whether an object of a layer is there. */
+  onHoverLayers!: (at: { x: number; y: number } | null) => boolean;
   /** Draws on the layer above the data, such as the line being drawn. */
   drawDrag!: (ctx: CanvasRenderingContext2D) => void;
   private canvas: HTMLCanvasElement;
@@ -89,7 +91,7 @@ export class MapView {
     this.map.on('mousemove', e => {
       if (this.press) return;
       const hit = this.renderer.hitTest(e.point.x, e.point.y);
-      this.map.getCanvas().style.cursor = hit ? 'pointer' : '';
+      this.map.getCanvas().style.cursor = this.onHoverLayers(hit ? null : e.point) || hit ? 'pointer' : '';
       if (hit !== this.renderer.selection.hover) {
         this.renderer.selection.hover = hit;
         this.redraw();
@@ -345,9 +347,10 @@ export class MapView {
     this.sizeCanvas(this.dragCanvas, v.width, v.height, dpr);
     this.dragCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.dragCtx.clearRect(0, 0, v.width, v.height);
-    if (this.renderer.dragged.size > 0) {
-      this.dragCtx.translate(this.renderer.dragOffset.x, this.renderer.dragOffset.y);
-      this.renderer.draw(this.dragCtx, v, true);
+    for (const renderer of [...this.layers, this.renderer]) {
+      if (renderer.dragged.size === 0) continue;
+      this.dragCtx.translate(renderer.dragOffset.x, renderer.dragOffset.y);
+      renderer.draw(this.dragCtx, v, true);
       this.dragCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     this.drawDrag(this.dragCtx);

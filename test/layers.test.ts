@@ -231,6 +231,32 @@ describe('Layers (Potlatch 3 Map.addLayer)', () => {
     expect(changes).toBe(7);
   });
 
+  it('give the object under the mouse, from the highest layer shown whose objects can be selected or from all', () => {
+    const [low, mid, high] = layers.list;
+    const [node] = low.renderer.graph.nodes.values();
+    const way = [...mid.renderer.graph.ways.values()][0];
+    low.renderer.hitTest = () => node;
+    mid.renderer.hitTest = () => way.nodes[0];
+    high.renderer.hitTest = () => null;
+    const at = (all: boolean) => layers.objectAt(1, 1, all);
+    expect([at(false), at(true)]).toEqual([null, { entity: way, layer: mid }]);
+    layers.setSelectable(low, true);
+    expect(at(false)).toBeNull();
+    layers.setVisible(low, true);
+    expect([at(false), at(true)]).toEqual([{ entity: node, layer: low }, { entity: node, layer: low }]);
+    layers.setSelectable(mid, true);
+    layers.setSelectable(low, false);
+    expect(at(false)).toEqual({ entity: way, layer: mid });
+    changes = 0;
+    layers.hover(at(false));
+    layers.hover(at(false));
+    expect([mid.renderer.selection.hover, changes]).toEqual([way, 1]);
+    layers.hover({ entity: node, layer: low });
+    expect([mid.renderer.selection.hover, low.renderer.selection.hover]).toEqual([null, node]);
+    layers.hover(null);
+    expect([low.renderer.selection.hover, changes]).toEqual([null, 3]);
+  });
+
   it('can be simplified, except tagged nodes and areas that would vanish', async () => {
     const nodes = [[0, 0], [0, 0.001], [0, 0.002], [0, 0.003], [0, 0.0010001]].map(([lat, lon], i) => `<node id="${i}" lat="${lat}" lon="${lon}">${i === 2 ? '<tag k="barrier" v="gate"/>' : ''}</node>`).join('');
     const way = (id: number, refs: number[]) => `<way id="${id}">${refs.map(r => `<nd ref="${r}"/>`).join('')}</way>`;
