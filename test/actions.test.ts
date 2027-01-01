@@ -51,7 +51,8 @@ function controllerOf(g: Graph, undo: UndoStack): EditController {
   const renderer = { selection: {}, dragged: new Set(), dragOffset: { x: 0, y: 0 }, waysAt: () => [] } as unknown as Renderer;
   return new EditController(g, undo, renderer, {
     toLatLon: (x, y) => ({ lat: -y * 1e-5, lon: x * 1e-5 }), toPoint: (lat, lon) => ({ x: lon * 1e5, y: -lat * 1e5 }),
-    bounds: () => ({ west: -1, south: -1, east: 1, north: 1 }), isEditable: () => true, panTo: () => {}, redraw: () => {}, redrawDrag: () => {}, ignorePress: () => {}
+    bounds: () => ({ west: -1, south: -1, east: 1, north: 1 }), isEditable: () => true, panTo: () => {}, redraw: () => {}, redrawDrag: () => {}, ignorePress: () => {},
+    layerObjectAt: () => null, layerOf: () => null, redrawLayers: () => {}
   });
 }
 

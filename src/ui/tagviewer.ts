@@ -1,3 +1,4 @@
+import type { Layer } from '../layers/layers';
 import { CompositeUndoableAction, type Perform, type UndoStack } from '../osm/actions';
 import { DIFFERENT, EntityCollection } from '../osm/collection';
 import { Node as OsmNode, Relation, Way, type Entity, type Graph, type Member } from '../osm/model';
@@ -46,10 +47,18 @@ export class TagViewer {
   web!: string;
   private root: HTMLElement;
   private undo: UndoStack;
+  private osm: Graph;
+  /** The data that the shown objects are in: the OSM data or a layer's. */
   private graph: Graph;
   private tab: Tab = 'simple';
   /** The objects the panel was given. */
   private entities: Entity[] = [];
+  /** An object of a layer, whose tags are compared with those of an OSM object. */
+  private compared: { entity: Entity; layer: Layer; osm: Entity } | null = null;
+  /** Whether the objects are of several layers, or of a layer and the OSM data. */
+  private mixed = false;
+  /** The layer that an object is in, or null for the OSM data. */
+  layerOf!: (entity: Entity) => Layer | null;
   /** The object whose tags are shown, or the collection of several selected objects. */
   private shown: Entity | EntityCollection | null = null;
   /** The selected object and the multipolygons it belongs to, for the menu (Potlatch 3 getRelatedEntities). */
@@ -84,15 +93,22 @@ export class TagViewer {
   constructor(root: HTMLElement, undo: UndoStack, graph: Graph) {
     this.root = root;
     this.undo = undo;
+    this.osm = graph;
     this.graph = graph;
   }
 
   /**
    * Show `entities`. For one way, the first of it and its multipolygons is shown: a multipolygon when the way has no
-   * interesting tags of its own (Potlatch 3 TagViewer.setEntity).
+   * interesting tags of its own (Potlatch 3 TagViewer.setEntity). The tags of an object of a layer and an OSM object are
+   * compared.
    */
   setEntity(entities: Entity[]): void {
     this.entities = entities;
+    const layers = entities.map(e => this.layerOf(e));
+    const at = layers.findIndex(l => l);
+    this.mixed = new Set(layers).size > 1;
+    this.compared = entities.length === 2 && layers[1 - at] === null && at !== -1 ? { entity: entities[at], layer: layers[at]!, osm: entities[1 - at] } : null;
+    this.graph = layers[0]?.renderer.graph ?? this.osm;
     this.editors = null;
     this.turns = { draft: null, shown: new Set() };
     this.newRow = null;
@@ -101,7 +117,7 @@ export class TagViewer {
     if (entities.length === 1) {
       this.related = relatedEntities(entities[0]);
       this.shown = this.related[0];
-    } else if (entities.length > 1 && entities.every(e => e instanceof OsmNode || e instanceof Way)) {
+    } else if (entities.length > 1 && !this.compared && entities.every(e => e instanceof OsmNode || e instanceof Way)) {
       this.related = [];
       this.shown = new EntityCollection(entities);
     } else {
@@ -171,6 +187,10 @@ export class TagViewer {
     this.palette?.keepScroll();
     this.root.replaceChildren();
     for (const list of document.querySelectorAll('.ed-list, .fm-menu')) list.remove();
+    if (this.compared) {
+      this.root.append(this.comparison(this.compared));
+      return;
+    }
     const shown = this.shown;
     if (!shown && this.entities.length > 1) {
       this.root.append(element('div', 'tv-content', element('p', 'tv-help', 'You have selected multiple items.')));
@@ -190,7 +210,7 @@ export class TagViewer {
     } else if (this.tab === 'members' && shown instanceof Relation) {
       content.append(this.membersGrid(shown));
     } else {
-      content.append(this.tagGrid(shown), this.relationsGrid(shown));
+      content.append(this.tagGrid(shown), ...(this.mixed ? [] : [this.relationsGrid(shown)]));
     }
     this.root.append(content);
     if (!multiple) this.root.append(this.tabBar(), this.entityLine(shown));
@@ -203,6 +223,27 @@ export class TagViewer {
         if (input instanceof HTMLInputElement && (input.value === NEW_KEY || input.value === NEW_VALUE)) input.select();
       }
     }
+  }
+
+  /**
+   * The tags of an OSM object next to those of an object of a layer, with a button to copy each one that differs
+   * (Potlatch 3 BackgroundMergePanel, which it shows for the layers of a snapshot server only).
+   */
+  private comparison({ entity, layer, osm }: { entity: Entity; layer: Layer; osm: Entity }): HTMLElement {
+    const cell = (text = '', className = '') => Object.assign(element('td', className, text), { title: text });
+    const rows = [...new Set([...Object.keys(entity.tags), ...Object.keys(osm.tags)])].sort().map(key => {
+      const value = entity.tags[key];
+      const now = osm.tags[key];
+      const copy = element('button', '', '<<');
+      copy.title = `Copy ${key} to the OSM object`;
+      copy.onclick = () => osm.setTag(key, value, this.undo.addAction);
+      const colour = value === undefined ? '' : value === now ? 'tv-same' : now === undefined ? 'tv-new' : 'tv-conflict';
+      return element('tr', '', cell(key), cell(now), element('td', '', ...(value !== undefined && value !== now ? [copy] : [])), cell(value, colour));
+    });
+    const heads = element('tr', '', ...['Key', 'OSM value', '', 'Layer value'].map(h => element('th', '', h)));
+    return element('div', 'tv-content tv-compare', element('p', 'tv-help', `Compare with the layer ${layer.name}`),
+      element('div', 'tv-grid', element('table', 'tv-tags', element('thead', '', heads), element('tbody', '', ...rows))),
+      element('p', 'tv-help', 'Click << to copy a tag to the OSM object.'));
   }
 
   /** The tag grid with Delete and Add links (Potlatch 3 TagGrid). Double-clicking below the rows adds a tag. */
@@ -435,6 +476,7 @@ export class TagViewer {
     list.onchange = () => { select.disabled = list.selectedOptions.length === 0; };
     const newRelation = element('button', '', 'New Relation...');
     const load = element('button', '', 'Load Relation...');
+    load.disabled = this.graph !== this.osm;
     const dialog = openDialog('Select Relation', element('p', '', titles.length === 0 ? 'No relations available' : 'These relations are available:'), list,
       element('div', 'tv-buttons', newRelation, load, element('span', 'tv-spacer'), select));
     select.onclick = () => {
@@ -484,7 +526,8 @@ export class TagViewer {
     this.editor?.dialog.close();
     const root = element('div', 'tv-editor');
     const dialog = openDialog('Edit Relation', root);
-    const viewer = new TagViewer(root, this.undo, this.graph);
+    const viewer = new TagViewer(root, this.undo, this.osm);
+    viewer.layerOf = this.layerOf;
     viewer.onSelect = this.onSelect;
     viewer.loadRelation = this.loadRelation;
     viewer.onHistory = this.onHistory;

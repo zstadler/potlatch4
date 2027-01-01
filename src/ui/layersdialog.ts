@@ -104,11 +104,13 @@ export function showLayers(layers: Layers, stylesheets: Stylesheets, host: Host)
     message.textContent = text;
     message.classList.toggle('ly-failed', failed);
   };
-  const list = element('table', 'tv-tags', element('thead', '', element('tr', '', ...['Show', 'Name', 'Style', '', ''].map(h => element('th', '', h)))), rows);
+  const list = element('table', 'tv-tags', element('thead', '', element('tr', '', ...['Show', 'Select', 'Name', 'Style', '', ''].map(h => element('th', '', h)))), rows);
   /** The row of a layer. */
   const row = (layer: Layer): HTMLTableRowElement => {
     const show = Object.assign(element('input', ''), { type: 'checkbox', checked: layer.visible, ariaLabel: 'Show' });
     show.onchange = () => layers.setVisible(layer, show.checked);
+    const select = Object.assign(element('input', ''), { type: 'checkbox', checked: layer.selectable, ariaLabel: 'Select' });
+    select.onchange = () => layers.setSelectable(layer, select.checked);
     const name = Object.assign(element('input', ''), { type: 'text', value: layer.name, spellcheck: false, ariaLabel: 'Name', title: layer.url });
     name.onchange = () => { name.value = layers.rename(layer, name.value); };
     const style = element('select', '', ...stylesheets.map(s => new Option(s.name, s.url, false, s.url === layer.style)));
@@ -127,7 +129,7 @@ export function showLayers(layers: Layers, stylesheets: Stylesheets, host: Host)
       layers.remove(layer);
       refresh();
     };
-    return element('tr', '', ...[show, name, style, zoom, remove].map(control => element('td', '', control)));
+    return element('tr', '', ...[show, select, name, style, zoom, remove].map(control => element('td', '', control)));
   };
   /** List the layers. */
   const refresh = (): void => {

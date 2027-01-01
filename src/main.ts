@@ -32,8 +32,11 @@ const STYLESHEETS = [
 ];
 /** Stylesheets for layers: also the one for GPS tracks, with which Potlatch 3 does not style the main data layer. */
 const LAYER_STYLESHEETS = [...STYLESHEETS, { name: 'GPS', url: 'stylesheets/gpx.css' }];
-/** How layers show the objects that their files delete, whatever their stylesheet. */
-const DELETED_CSS = `
+/** How layers show the objects that their files delete, the one under the mouse and the selected one, whatever their stylesheet. */
+const LAYER_CSS = `
+way::highlight :hover { z-index: 2; width: eval('_width+10'); color: lightcyan; }
+way::highlight :selected { z-index: 2; width: eval('_width+10'); color: cyan; opacity: 0.7; }
+node::selectedNode :selected { z-index: 1; icon-image: square; icon-width: eval('_width+10'); color: cyan; interactive: no; layer: 5; }
 way :deleted { z-index: 11; width: 3; color: red; dashes: 6,4; casing-width: 0; fill-opacity: 0; }
 node :deleted { z-index: 11; icon-image: square; icon-width: 9; color: red; casing-color: white; casing-width: 1; }
 `;
@@ -385,9 +388,12 @@ document.getElementById('my-backgrounds')!.onclick = () => editBackgrounds(ownBa
   background = wanted;
   listBackgrounds();
 });
-const layers = new Layers(url => loadRuleset(url, DELETED_CSS), () => {
+const layers = new Layers(url => loadRuleset(url, LAYER_CSS), () => {
   view.layers = layers.list.filter(l => l.visible).map(l => l.renderer).reverse();
   view.redrawLayers();
+  const { selection } = controller.state;
+  const shown = selection.filter(e => layers.layerOf(e)?.visible ?? graph.entity(e.type, e.id) === e);
+  if (shown.length < selection.length) controller.select(shown);
 });
 /** Apply changes from a file, unless there are problems, and return those, or what was applied and its nodes. */
 async function applyChanges(changes: Change[], progress: (left: number) => void): Promise<{ problems: Problem[]; applied: Change[]; nodes: Node[] }> {
@@ -477,9 +483,13 @@ const controller = new EditController(graph, undo, renderer, {
   panTo: (lat, lon) => view.panTo(lat, lon),
   redraw: () => view.redraw(),
   redrawDrag: () => view.redrawDrag(),
-  ignorePress: () => view.ignorePress()
+  ignorePress: () => view.ignorePress(),
+  layerObjectAt: (x, y, all) => layers.objectAt(x, y, all),
+  layerOf: entity => layers.layerOf(entity),
+  redrawLayers: () => view.redrawLayers()
 });
 const tagViewer = new TagViewer(sidebar, undo, graph);
+tagViewer.layerOf = entity => layers.layerOf(entity);
 tagViewer.onSelect = sel => controller.select(sel);
 tagViewer.loadRelation = id => loadEntity('relation', id);
 tagViewer.onHistory = entity => controller.onHistory(entity);
@@ -567,9 +577,19 @@ document.getElementById('divider')!.onpointerdown = e => {
   divider.onpointerup = () => { divider.onpointermove = null; };
 };
 view.onMouse = (e, entity) => controller.mouseEvent(e, entity);
+view.onHoverLayers = at => {
+  const object = at && controller.usesLayers ? layers.objectAt(at.x, at.y, false) : null;
+  layers.hover(object);
+  return object !== null;
+};
 view.drawDrag = ctx => controller.state.drawDrag(ctx);
-undo.onChange = () => {
+undo.onChange = action => {
   renderer.invalidateEdits();
+  for (const layer of layers.list) {
+    if (!action?.affects(e => layers.layerOf(e) === layer)) continue;
+    layer.renderer.invalidateEdits();
+    view.redrawLayers();
+  }
   if (renderer.dragged.size > 0) view.redrawDrag();
   else view.redraw();
   queueMicrotask(() => {

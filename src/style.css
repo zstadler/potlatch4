@@ -43,6 +43,13 @@ body { display: flex; flex-direction: column; }
 .tv-menu div:hover { background: #cde; }
 .tv-menu div.disabled { color: #999; cursor: default; background: none; }
 .tv-label { padding: 2px 0; }
+.tv-compare th:last-child, .tv-compare td:last-child { width: auto; }
+.tv-compare th:nth-child(3) { width: 32px; }
+.tv-compare td { height: 22px; }
+.tv-compare button { font: inherit; padding: 0 3px; }
+.tv-same { background: #dfd; }
+.tv-new { background: #ddf; }
+.tv-conflict { background: #fdd; }
 .tv-dialog { width: 350px; padding: 0; border: 1px solid #888; font-family: 'DejaVu', sans-serif; font-size: 12px; }
 .bd-dialog { width: 560px; }
 .bd-list { max-height: 300px; overflow: auto; background: #fff; }
@@ -50,8 +57,9 @@ body { display: flex; flex-direction: column; }
 .bd-dialog td input { border: 1px solid #ccc; }
 .ly-dialog { width: 560px; }
 .ly-dialog th:nth-child(1) { width: 34px; }
-.ly-dialog th:nth-child(3) { width: 115px; }
-.ly-dialog th:nth-child(4) { width: 60px; }
+.ly-dialog th:nth-child(2) { width: 40px; }
+.ly-dialog th:nth-child(4) { width: 115px; }
+.ly-dialog th:nth-child(5) { width: 60px; }
 .ly-dialog td input[type='text'] { border: 1px solid #ccc; }
 .ly-dialog td input[type='checkbox'] { width: 100%; }
 .ly-dialog td select { width: 100%; font: inherit; }
