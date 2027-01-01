@@ -144,6 +144,12 @@ describe('MapCSS details', () => {
     expect(style({ lanes: '2' })).toBeUndefined();
   });
 
+  it('matches =no with the values no, false and 0', () => {
+    const rs = ruleset('way[access=no] { width: 2; }');
+    const values = ['no', 'false', '0', 'private', ''];
+    expect(values.map(access => rs.getStyles(new Way(1), { access }, 17).hasStyles())).toEqual([true, true, true, false, false]);
+  });
+
   it('parses a class that must not be set', () => {
     const rs = ruleset('way!.area { width: 1; }');
     expect(rs.getStyles(new Way(1, {}), {}, 17).shapeStyles.default.num('width')).toBe(1);
