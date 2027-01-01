@@ -910,10 +910,12 @@ export class ReplaceNodeAction extends CompositeUndoableAction {
   protected override build(): void {
     const replacement = this.replacement!;
     for (const way of this.node.parentWays) {
-      for (let x = 0; x < way.nodes.length; x++) {
+      // Last first, so that the indices stay valid, where Potlatch 3 starts from the first. The replacement goes in before
+      // the node comes out, which would otherwise also take out a repeat of the node before it.
+      for (let x = way.nodes.length - 1; x >= 0; x--) {
         if (way.nodes[x] !== this.node) continue;
+        this.push(new AddNodeToWayAction(way, replacement, way.nodes, x + 1, false));
         way.removeNodeByIndex(x, this.push);
-        way.insertNode(x, replacement, this.push);
       }
     }
     for (const relation of this.node.parentRelations) {
@@ -945,31 +947,21 @@ export class ReplaceNodeWithNewAction extends ReplaceNodeAction {
   }
 }
 
-/**
- * Put `node` in place of the nodes at its position, and insert it into `ways` that contain neither it nor those
- * nodes (Potlatch 3 JoinNodeAction).
- */
+/** Insert `node` into `ways` that do not contain it (Potlatch 3 JoinNodeAction). */
 export class JoinNodeAction extends CompositeUndoableAction {
   private node: Node;
-  private nodes: Node[];
   private ways: Way[];
 
   /** Create the action. */
-  constructor(node: Node, nodes: Node[], ways: Way[]) {
+  constructor(node: Node, ways: Way[]) {
     super(`Join node ${node.id}`);
     this.node = node;
-    this.nodes = nodes;
     this.ways = ways;
   }
 
-  /** Replace the duplicates and insert the node into the ways. */
+  /** Insert the node into the ways. */
   protected override build(): void {
-    const avoidWays = this.node.parentWays;
-    for (const dupe of this.nodes) {
-      avoidWays.push(...dupe.parentWays);
-      dupe.replaceWith(this.node, this.push);
-    }
-    for (const way of this.ways) if (!avoidWays.includes(way)) way.insertNodeAtClosestPosition(this.node, false, this.push);
+    for (const way of this.ways) if (!this.node.parents.has(way)) way.insertNodeAtClosestPosition(this.node, false, this.push);
   }
 }
 

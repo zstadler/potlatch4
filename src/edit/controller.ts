@@ -4,7 +4,7 @@ import {
 } from '../osm/actions';
 import type { Layer } from '../layers/layers';
 import { MoveFromLayerAction, type LayerObject } from '../layers/move';
-import { Entity, Graph, Node, Relation, Way, type JsonElement, type Tags } from '../osm/model';
+import { Entity, Graph, isOlder, Node, Relation, Way, type JsonElement, type Tags } from '../osm/model';
 import { multipolygonMembers, type MultipolygonMembers } from '../osm/multipolygon';
 import { RevertAction } from '../osm/revert';
 import { distance } from '../osm/save';
@@ -60,15 +60,6 @@ function ctrl(e: { ctrlKey: boolean; metaKey?: boolean }): boolean {
 /** Whether a click moves an object of a layer into the OSM data: with Alt, or with Ctrl and Shift where Alt+click moves windows. */
 function pulls(e: MapMouseEvent): boolean {
   return e.altKey || (ctrl(e) && e.shiftKey);
-}
-
-/**
- * Whether `a` is older than `b`: already in OSM with a lower id, or created earlier here. JOSM and iD keep the older
- * one when merging.
- */
-function isOlder(a: Entity, b: Entity): boolean {
-  if (a.id > 0 !== b.id > 0) return a.id > 0;
-  return Math.abs(a.id) < Math.abs(b.id);
 }
 
 /** Potlatch 3's "focus" of a mouse event: a node's first way, else the node or the way itself (ControllerState.getTopLevelFocusEntity). */
@@ -734,14 +725,16 @@ abstract class SelectedNode extends ControllerState {
   }
 
   /**
-   * Merge the node with a POI within 10 pixels, else with a node of a way under it within 10 pixels, else add it to
-   * the ways under it.
+   * Merge the node with all the nodes at its place, else with a POI within 10 pixels, else with a node of a way under
+   * it within 10 pixels, else add it to the ways under it.
    */
   join(): ControllerState {
     const node = this.selectedNode;
     const c = this.controller;
     const p = c.map.toPoint(node.lat, node.lon);
     const graph = c.graphOf(node);
+    const dupes = graph.nodesAtPosition(node.lat, node.lon).filter(n => n !== node);
+    if (dupes.length > 0) return this.doMergeNodes(...dupes);
     for (const n of graph.nodes.values()) {
       if (n.deleted || n.hasParentWays || n === node || (this.selectedWay && n.parents.has(this.selectedWay))) continue;
       const q = c.map.toPoint(n.lat, n.lon);
@@ -754,18 +747,20 @@ abstract class SelectedNode extends ControllerState {
         if (n !== node && Math.abs(q.x - p.x) + Math.abs(q.y - p.y) < 10) return this.doMergeNodes(n);
       }
     }
-    const dupes = graph.nodesAtPosition(node.lat, node.lon).filter(n => n !== node);
-    if (dupes.length > 0 || ways.length > 0) c.undo.addAction(new JoinNodeAction(node, dupes, ways));
+    if (ways.length > 0) c.undo.addAction(new JoinNodeAction(node, ways));
     return this;
   }
 
-  /** Merge the selected node and `n` into the older of them, where Potlatch 3 keeps `n`, then select the merged node. */
-  private doMergeNodes(n: Node): ControllerState {
-    const node = this.selectedNode;
-    const keep = isOlder(node, n) ? node : n;
-    const action = new MergeNodesAction(keep, keep === n ? node : n, [...n.parentWays, ...node.parentWays]);
+  /** Merge the selected node and `others` into the oldest of them, where Potlatch 3 keeps the other one, then select the merged node. */
+  private doMergeNodes(...others: Node[]): ControllerState {
+    const nodes = [this.selectedNode, ...others];
+    const keep = nodes.reduce((a, b) => (isOlder(b, a) ? b : a));
+    const ways = nodes.flatMap(n => n.parentWays);
+    const merges = nodes.filter(n => n !== keep).map(n => new MergeNodesAction(keep, n, ways));
+    const action = new CompositeUndoableAction(`Merge nodes ${nodes.map(n => n.id).join(' ')}`);
+    merges.forEach(action.push);
     this.controller.undo.addAction(action);
-    this.controller.onAlert(action.tagsMerged ? 'Nodes merged: check conflicting tags' : 'Nodes merged');
+    this.controller.onAlert(merges.some(m => m.tagsMerged) ? 'Nodes merged: check conflicting tags' : 'Nodes merged');
     return this.controller.findStateForSelection([keep]);
   }
 }

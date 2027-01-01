@@ -1,8 +1,8 @@
 import { CompositeUndoableAction } from '../osm/actions';
 import { ApiError, type Server } from '../osm/api';
 import { login, logout, storedToken } from '../osm/auth';
-import type { Entity, Tags } from '../osm/model';
-import { changesetTags, classifyError, type Uploader, type UploadError } from '../osm/save';
+import { Way, type Entity, type Tags } from '../osm/model';
+import { changesetTags, classifyError, type SaveProblem, type Uploader, type UploadError } from '../osm/save';
 import { element, link, openDialog } from './tagviewer';
 
 /** Where the "Close changeset" choice is kept, as Potlatch 3 keeps close_changesets. */
@@ -50,6 +50,8 @@ export class SaveManager {
     this.busy = true;
     try {
       this.host.beforeSave();
+      const problems = up.problems();
+      if (problems.length > 0 && !await this.confirmProblems(problems)) return;
       let token = storedToken(this.host.server());
       if (up.changeset && up.isAfar()) {
         let answer = load(AFAR_STORE);
@@ -67,6 +69,41 @@ export class SaveManager {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** List problems, each selecting its object when clicked; true to save anyway, which a way with too many nodes prevents. */
+  private confirmProblems(problems: SaveProblem[]): Promise<boolean> {
+    const refused = problems.some(p => p.kind === 'manynodes');
+    let chosen: Entity | null = null;
+    let save = false;
+    const items = problems.map(({ kind, entity, nodes }) => {
+      const name = entity instanceof Way ? entity.getDescription() : '';
+      const text = {
+        sameplace: `Nodes ${nodes.map(n => n.id).join(', ')} are at the same place`,
+        fewnodes: `${name} has fewer than 2 different nodes`,
+        manynodes: `${name} has ${nodes.length} nodes, and the server accepts up to 2000`
+      }[kind];
+      return element('li', '', link(text, () => {
+        chosen = entity;
+        dialog.close();
+      }));
+    });
+    const cancel = element('button', '', 'Cancel');
+    const anyway = element('button', '', 'Save anyway');
+    const dialog = openDialog('Check your changes', element('p', 'sd-question', `${refused ? 'Your changes cannot be saved yet.' : 'There may be problems in your changes.'} Click a problem to see it.`),
+      element('ul', 'ly-problems', ...items), element('div', 'tv-buttons', element('span', 'tv-spacer'), cancel, ...(refused ? [] : [anyway])));
+    cancel.onclick = () => dialog.close();
+    anyway.onclick = () => {
+      save = true;
+      dialog.close();
+    };
+    cancel.focus();
+    return new Promise(resolve => {
+      dialog.addEventListener('close', () => {
+        if (chosen) this.host.select(chosen);
+        resolve(save);
+      });
+    });
   }
 
   /** Close the open changeset (Potlatch 3 C key). */

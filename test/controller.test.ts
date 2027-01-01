@@ -202,6 +202,37 @@ describe('A selected way or way node (Potlatch 3 SelectedWay and SelectedWayNode
     expect([...graph.nodes.values()].filter(n => n.deleted)).toHaveLength(2);
   });
 
+  it('merges all the nodes at one place with one J, keeping the oldest whichever is selected, and undoes it at once', () => {
+    for (const pick of [0, 1, 2, 3]) {
+      const { undo, c, way, node, key, alerts, listen } = setup();
+      listen();
+      const w = way([[0, 0], [50, 50], [100, 0], [50, 50]]);
+      const v = way([[50, 50], [100, 100]]);
+      const poi = node(50, 50, { name: 'B' });
+      node(53, 50, { name: 'C' });
+      const places = [w.nodes[1], w.nodes[3], v.nodes[0], poi];
+      w.nodes[1].tags.name = 'A';
+      c.select([places[pick]]);
+      key('KeyJ');
+      const oldest = places[0];
+      expect([places.map(n => n.deleted), ids(w)[3], ids(v)[0], oldest.tags.name, c.state.selection]).toEqual([[false, true, true, true], oldest.id, oldest.id, 'A; B', [oldest]]);
+      expect(alerts).toEqual(['Nodes merged: check conflicting tags']);
+      undo.undo();
+      expect([places.map(n => n.deleted), ids(w)[3], ids(v)[0], oldest.tags.name, undo.canUndo()]).toEqual([[false, false, false, false], places[1].id, places[2].id, 'A', false]);
+    }
+  });
+
+  it('merges two nodes next to each other in a way into the older one, once', () => {
+    for (const pick of [1, 2]) {
+      const { c, way, key } = setup();
+      const w = way([[0, 0], [50, 50], [50, 50], [100, 0]]);
+      const before = ids(w);
+      c.select([w.nodes[pick]]);
+      key('KeyJ');
+      expect(ids(w)).toEqual([before[0], before[1], before[3]]);
+    }
+  });
+
   it('does not merge with a POI near in one direction only', () => {
     const { undo, c, node, key } = setup();
     node(105, 50);

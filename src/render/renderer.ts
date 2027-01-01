@@ -100,6 +100,8 @@ export class Renderer {
   private areaStyleCache = new Map<Entity, { key: string; sl: StyleList; tags: StyleTags }>();
   private rings = new Map<Relation, Polygon[]>();
   private hits: Hit[] = [];
+  /** Nodes with another node at the same place, which get the MapCSS class `:dupe`; null once nodes may have changed. */
+  private dupes: Set<Node> | null = null;
 
   /** Create a renderer for `graph`. */
   constructor(graph: Graph) {
@@ -119,11 +121,13 @@ export class Renderer {
     this.areaStyleCache.clear();
     this.projected.clear();
     this.rings.clear();
+    this.dupes = null;
   }
 
   /** Forget what an edit may have changed: projections and styles check their node's position and tags themselves. */
   invalidateEdits(): void {
     this.rings.clear();
+    this.dupes = null;
   }
 
   /** Start loading an icon or fill image referenced by the stylesheet. */
@@ -141,6 +145,7 @@ export class Renderer {
     if (p && p[2] === n.lat && p[3] === n.lon) return [p[0], p[1]];
     const [x, y] = mercator(n.lon, n.lat);
     this.projected.set(n, [x, y, n.lat, n.lon]);
+    this.dupes = null;
     return [x, y];
   }
 
@@ -210,6 +215,7 @@ export class Renderer {
       for (const n of way.nodes) if (!vertexLayers.has(n)) vertexLayers.set(n, layer);
     }
 
+    const dupes = this.dupes ??= new Set(Graph.samePlace(this.graph.nodes.values()).flat());
     const nodes = dragged ? [...this.dragged].filter(e => e instanceof Node) : this.graph.nodes.values();
     for (const node of nodes) {
       if (node.deleted || this.dragged.has(node) !== dragged || !this.visible([node], view)) continue;
@@ -219,12 +225,13 @@ export class Renderer {
       if (!inWay) classes.push('poi');
       if (node.numParentWays > 1) classes.push('junction');
       if (node.hasInterestingTags()) classes.push('hasTags');
+      if (dupes.has(node)) classes.push('dupe');
       if (selectedWay && node.parents.has(selectedWay)) classes.push('selectedway');
       if (hoverWay && node.parents.has(hoverWay)) classes.push('hoverway');
       if (this.isSelected(node)) classes.push('selected');
       if (this.selection.hover === node) classes.push('hover');
       if (this.deleted?.has(node)) classes.push('deleted');
-      if (inWay && !node.hasTags() && !classes.includes('selectedway') && !classes.includes('hoverway') && !classes.includes('selected')) continue;
+      if (inWay && !node.hasTags() && !classes.includes('dupe') && !classes.includes('selectedway') && !classes.includes('hoverway') && !classes.includes('selected')) continue;
       const layer = inWay ? vertexLayers.get(node)! : MAX_LAYER;
       this.drawNode(node, classes, view, layer, bucket);
     }

@@ -239,6 +239,26 @@ describe('Drawing what is selected and dragged', () => {
     expect(draw().of('fill')).toHaveLength(0);
   });
 
+  it('marks nodes at the same place, also untagged ones of a way, until one is deleted or moved away', () => {
+    const { graph, renderer, draw } = setup('node:dupe { icon-image: circle; icon-width: 8; color: red; }', { ...line, 3: [500, 100], 4: [500, 300], 5: [100, 300, { k: 'v' }] }, { 10: [[1, 2]], 11: [[3, 4]] });
+    const marks = () => draw().of('fill').length;
+    expect(marks()).toBe(2);
+    graph.nodes.get(3)!.deleted = true;
+    renderer.invalidateEdits();
+    expect(marks()).toBe(0);
+    graph.nodes.get(3)!.deleted = false;
+    renderer.invalidateEdits();
+    expect(marks()).toBe(2);
+    graph.nodes.get(3)!.lon += 1e-7;
+    expect(marks()).toBe(0);
+  });
+
+  it('keeps the mark of a node at the same place as another while it is dragged', () => {
+    const { graph, renderer, draw } = setup('node:dupe { icon-image: circle; icon-width: 8; color: red; }', { 1: [100, 100], 2: [100, 100] });
+    renderer.dragged.add(graph.nodes.get(2)!);
+    expect([draw().of('fill'), draw(5, true).of('fill')].map(f => f.length)).toEqual([1, 1]);
+  });
+
   it('draws the dragged ways only on the drag layer, and no node whose way is drawn elsewhere', () => {
     const { graph, renderer, draw } = setup(css, { ...line, 3: [100, 300], 4: [500, 300] }, { 10: [[1, 2]], 11: [[3, 4]] });
     renderer.dragged.add(graph.ways.get(10)!);

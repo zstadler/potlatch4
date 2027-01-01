@@ -518,18 +518,25 @@ describe('Step 2 actions (Potlatch 3 halcyon/connection/actions)', () => {
     expect(g.ways.get(10)!.nodes.map(n => [n.id, n.lat])).toEqual([[3, 0.001], [2, 0.001], [1, 0.001]]);
   });
 
-  it('joins a node onto the nodes at its position, and into ways that have none of them', () => {
-    const { g } = roundTrip((g, undo) => {
-      const dupe = g.createNode({}, 0.001, 0.002, undo.addAction);
-      g.createWay({}, [dupe, g.nodes.get(5)!], undo.addAction);
-      undo.addAction(new JoinNodeAction(g.nodes.get(4)!, [dupe], [g.ways.get(10)!, g.ways.get(11)!]));
-    });
-    const way = [...g.ways.values()].find(w => w.id < 0)!;
-    expect([way.nodes.map(n => n.id), g.ways.get(10)!.nodes.map(n => n.id), g.ways.get(11)!.nodes.map(n => n.id)]).toEqual([[4, 5], [1, 2, 4, 3], [3, 4]]);
+  it('joins a node into ways that do not have it', () => {
+    const { g } = roundTrip((g, undo) => undo.addAction(new JoinNodeAction(g.nodes.get(4)!, [g.ways.get(10)!, g.ways.get(11)!])));
+    expect([g.ways.get(10)!.nodes.map(n => n.id), g.ways.get(11)!.nodes.map(n => n.id)]).toEqual([[1, 2, 4, 3], [3, 4]]);
+  });
+
+  it('merges nodes that a way goes through twice without losing its other nodes, unlike Potlatch 3', () => {
+    for (const [nodes, merged] of [[[1, 2, 1, 4, 2], [1, 4, 1]], [[2, 5, 2, 5], [1, 5, 1, 5]], [[2, 1, 4, 2], [1, 4, 1]], [[3, 1, 2, 4], [3, 1, 4]]]) {
+      const looped = () => {
+        const g = small();
+        g.loadJSON({ elements: [{ type: 'way', id: 12, version: 1, nodes }] } as never);
+        return g;
+      };
+      const { g } = roundTrip((g, undo) => undo.addAction(new MergeNodesAction(g.nodes.get(1)!, g.nodes.get(2)!, [g.ways.get(12)!])), looped);
+      expect(g.ways.get(12)!.nodes.map(n => n.id)).toEqual(merged);
+    }
   });
 
   it('joins a node into a way, unjoins a junction, replaces a node and merges nodes, and redoes each the same way', () => {
-    roundTrip((g, undo) => undo.addAction(new JoinNodeAction(g.nodes.get(4)!, [], [g.ways.get(10)!])));
+    roundTrip((g, undo) => undo.addAction(new JoinNodeAction(g.nodes.get(4)!, [g.ways.get(10)!])));
     roundTrip((g, undo) => undo.addAction(new UnjoinNodeAction(g.nodes.get(3)!, g.ways.get(10)!, (t, la, lo, p) => g.createNode(t, la, lo, p))));
     roundTrip((g, undo) => undo.addAction(new ReplaceNodeWithNewAction(g.nodes.get(2)!, p => g.createNode({}, 0.0005, 0.001, p))));
     const { g } = roundTrip((g, undo) => undo.addAction(new MergeNodesAction(g.nodes.get(2)!, g.nodes.get(3)!, [g.ways.get(10)!, g.ways.get(11)!])));
@@ -1055,7 +1062,7 @@ describe('Undo and redo in any balanced order change nothing', () => {
       const split = new SplitWayAction(g.ways.get(10)!, 1, createWay(g));
       undo.addAction(split);
       undo.addAction(new MergeWaysAction(g.ways.get(11)!, split.newWay!, 0, 1));
-      undo.addAction(new JoinNodeAction(g.nodes.get(5)!, [], [g.ways.get(10)!]));
+      undo.addAction(new JoinNodeAction(g.nodes.get(5)!, [g.ways.get(10)!]));
       undo.addAction(new UnjoinNodeAction(g.nodes.get(2)!, g.ways.get(10)!, createNode(g)));
       undo.addAction(new ReplaceNodeWithNewAction(g.nodes.get(1)!, p => g.createNode({}, 0.0001, 0, p)));
       undo.addAction(new MergeNodesAction(g.nodes.get(3)!, g.nodes.get(4)!, [g.ways.get(11)!]));
@@ -1105,7 +1112,7 @@ describe('Undo and redo in any balanced order change nothing', () => {
     check((g, undo) => {
       const a = beginWay(g, undo, 0.002, 0);
       addNode(g, undo, a, 0.002, 0.002);
-      undo.addAction(new JoinNodeAction(a.nodes[1], [], [g.ways.get(11)!]));
+      undo.addAction(new JoinNodeAction(a.nodes[1], [g.ways.get(11)!]));
       const b = g.createWay({}, [g.nodes.get(2)!], undo.addAction);
       addNode(g, undo, b, 0.0005, 0.001);
       undo.addAction(new SplitWayAction(g.ways.get(10)!, 1, createWay(g)));

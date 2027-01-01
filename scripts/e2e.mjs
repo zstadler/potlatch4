@@ -2050,7 +2050,7 @@ try {
     && await sp.evaluate(() => localStorage.getItem('potlatch4.afar_answer')) === 'yes');
   await clickDialog('Save >');
   await waitFor(async () => (await sStatus()) === 'Changes successfully saved');
-  await sp.evaluate(() => window.p4.graph.createNode({ amenity: 'bench' }, 31.777, 35.2165, window.p4.undo.addAction));
+  await sp.evaluate(() => window.p4.graph.createNode({ amenity: 'bench' }, 31.777, 35.2166, window.p4.undo.addAction));
   await sKey('s');
   await waitFor(async () => (await dialogText()).includes('Save Changes'));
   check('the remembered answer is used without asking', calls('changeset/104/close').length === 1);
@@ -2123,7 +2123,7 @@ try {
   check('Yes to an object already deleted by someone else forgets it and saves the rest', !(await sp.evaluate(n => window.p4.graph.nodes.has(n), savedBench))
     && !calls('changeset/105/upload').at(-1).body.includes(`id="${savedBench}"`) && calls('changeset/105/upload').at(-1).body.includes(`version="0" changeset="105" lat="31.777"`),
     calls('changeset/105/upload').at(-1)?.body);
-  await sp.evaluate(() => window.p4.graph.createNode({ amenity: 'bench' }, 28, 34.9, window.p4.undo.addAction));
+  await sp.evaluate(() => window.p4.graph.createNode({ amenity: 'bench' }, 28, 34.901, window.p4.undo.addAction));
   osm.closeFails = true;
   await sKey('s');
   await waitFor(async () => (await dialogText()).includes('Save Changes'));
@@ -2951,7 +2951,8 @@ try {
     const saved = () => until(async () => await v.$eval('#status', el => el.textContent) === 'Changes successfully saved');
     const click = label => ev(l => [...document.querySelectorAll('dialog[open] button')].findLast(b => b.textContent === l).click(), label);
     const calls = path => osm.calls.filter(c => c.path.endsWith(path));
-    const create = (tags, lat = 31.777) => ev(([t, la]) => window.p4.graph.createNode(t, la, 35.2165, window.p4.undo.addAction).id, [tags, lat]);
+    let lon = 35.2165;
+    const create = (tags, lat = 31.777) => ev(([t, la, lo]) => window.p4.graph.createNode(t, la, lo, window.p4.undo.addAction).id, [tags, lat, lon += 1e-5]);
     const save = async () => { await ev(() => { document.getElementById('status').textContent = ''; }); await v.click('#save'); };
     await ev(() => localStorage.setItem('potlatch4.token.live', 'tok'));
     const before = osm.calls.length;
@@ -3031,6 +3032,77 @@ try {
     await click('×');
     await until(async () => await text() === '');
     check('closing the question about a far-away edit ends the save', await until(() => ev(() => !window.p4.saveManager.busy)) && await text() === '');
+    await ev(() => localStorage.clear());
+    await v.close();
+  }
+  {
+    const { p: v } = await open('?bg=none&zoom=18&lat=31.7770&lon=35.2165', saveApi);
+    const ev = (f, ...args) => v.evaluate(f, ...args);
+    const text = () => ev(() => [...document.querySelectorAll('dialog[open]')].map(d => d.textContent).join(' | '));
+    const click = label => ev(l => [...document.querySelectorAll('dialog[open] button, dialog[open] li a')].find(b => b.textContent === l).click(), label);
+    const asked = async t => {
+      for (let i = 0; i < 100 && !(await text()).includes(t); i++) await new Promise(r => setTimeout(r, 50));
+      return text();
+    };
+    await ev(() => localStorage.setItem('potlatch4.token.live', 'tok'));
+    const before = osm.calls.length;
+    const [a, b, c, way, at] = await ev(() => {
+      const { graph, undo, view } = window.p4;
+      const action = undo.addAction;
+      const nodes = [35.2163, 35.2165, 35.2165, 35.2167].map(lon => graph.createNode({}, 31.7771, lon, action));
+      const way = graph.createWay({ name: 'Twin' }, nodes.slice(0, 2), action);
+      graph.createWay({ highway: 'path' }, nodes.slice(2), action);
+      const rect = view.map.getCanvas().getBoundingClientRect();
+      const p = view.toPoint(31.7771, 35.2165);
+      return [nodes[0].id, nodes[1].id, nodes[2].id, way.id, { x: p.x + rect.x, y: p.y + rect.y }];
+    });
+    await new Promise(r => setTimeout(r, 200));
+    const pale = () => ev(() => {
+      const { renderer, view } = window.p4;
+      const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 800 });
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      renderer.draw(ctx, view.view());
+      const p = view.toPoint(31.7771, 35.2165);
+      const d = ctx.getImageData(Math.round(p.x) - 8, Math.round(p.y) - 8, 16, 16).data;
+      let red = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] > d[i + 1] * 1.5 && d[i] > d[i + 2] * 1.5) red++;
+      return red;
+    });
+    const marked = await pale();
+    await v.mouse.click(at.x, at.y);
+    const clicked = await ev(() => window.p4.controller.state.selection.map(e => e.type).join());
+    check('nodes at the same place are marked in red, and a click on them selects their way', marked > 20 && clicked === 'way', `${marked} ${clicked}`);
+    await v.click('#save');
+    const listed = await asked('Check your changes');
+    await click('Cancel');
+    check('Save lists nodes at the same place, and Cancel sends nothing', listed.includes(`Nodes ${b}, ${c} are at the same place`) && listed.includes('Save anyway') && await text() === '' && osm.calls.length === before, listed);
+    await v.click('#save');
+    await asked('Check your changes');
+    await click(`Nodes ${b}, ${c} are at the same place`);
+    const chosen = await asked('').then(() => new Promise(r => setTimeout(r, 200))).then(() => ev(() => window.p4.controller.state.selection.map(e => e.id).join()));
+    await v.keyboard.press('j');
+    await new Promise(r => setTimeout(r, 200));
+    const joined = await ev(([x, y]) => [window.p4.graph.nodes.get(x).numParentWays, window.p4.graph.nodes.get(y).deleted], [b, c]);
+    await ev(() => window.p4.controller.select([]));
+    check('a click on nodes at the same place selects the older one, and J joins them, which removes the mark', chosen === String(b) && joined.join() === '2,true' && await pale() < 10, `${chosen} ${joined} ${await pale()}`);
+    await ev(([w, n]) => window.p4.graph.ways.get(w).removeNode(window.p4.graph.nodes.get(n), window.p4.undo.addAction), [way, b]);
+    await v.click('#save');
+    const few = await asked('Check your changes');
+    await click('Save anyway');
+    const went = await asked('Save Changes');
+    check('a way with one node is listed, and "Save anyway" goes on to the Save dialog', few.includes(`Twin (way ${way}) has fewer than 2 different nodes`) && went.includes('Save Changes') && !went.includes('Check your changes'), few);
+    await click('Cancel');
+    await ev(([w, n]) => {
+      const { graph, undo } = window.p4;
+      const nodes = Array.from({ length: 2000 }, (_, i) => graph.createNode({}, 31.778, 35.216 + i * 1e-6, undo.addAction));
+      graph.ways.get(w).nodes = [graph.nodes.get(n), ...nodes];
+    }, [way, a]);
+    await v.click('#save');
+    const many = await asked('Check your changes');
+    await click(`Twin (way ${way}) has 2001 nodes, and the server accepts up to 2000`);
+    await new Promise(r => setTimeout(r, 200));
+    check('a way with more than 2,000 nodes cannot be saved, and a click on it selects it', many.includes('cannot be saved yet') && !many.includes('Save anyway') && osm.calls.length === before
+      && await ev(() => window.p4.controller.state.selection.map(e => e.id).join()) === String(way), many);
     await ev(() => localStorage.clear());
     await v.close();
   }

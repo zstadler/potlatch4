@@ -1,5 +1,5 @@
 import { ApiError, apiRequest, type Server } from './api';
-import { Graph, Node, Relation, Way, type Entity, type EntityType, type Tags } from './model';
+import { Graph, isOlder, Node, Relation, Way, type Entity, type EntityType, type Tags } from './model';
 
 declare const __APP_VERSION__: string;
 
@@ -14,6 +14,17 @@ export type UploadError = {
   kind: 'conflict' | 'deleted' | 'inuse' | 'entity' | 'changeset' | 'bug' | 'server';
   entity?: Entity;
   message: string;
+};
+
+/** More nodes than this in a way are refused by the OSM API. */
+const MAX_WAY_NODES = 2000;
+
+/** Something to fix before saving, with the object to select; the server refuses a way with too many nodes. */
+export type SaveProblem = {
+  kind: 'sameplace' | 'fewnodes' | 'manynodes';
+  entity: Node | Way;
+  /** The nodes at the same place, or the nodes of the way. */
+  nodes: Node[];
 };
 
 /** The changeset tags Potlatch 4 adds to every changeset. */
@@ -37,6 +48,22 @@ export class Uploader {
   /** Whether anything is created, modified or deleted. */
   hasChanges(): boolean {
     return [this.graph.nodes, this.graph.ways, this.graph.relations].some(map => [...map.values()].some(e => isCreated(e) || isModified(e) || isDeleted(e)));
+  }
+
+  /**
+   * Problems in what is created or modified: nodes at the same place, of which the oldest is given, and ways with
+   * fewer than two different nodes or with too many.
+   */
+  problems(): SaveProblem[] {
+    const changed = (e: Entity) => isCreated(e) || isModified(e);
+    const places = Graph.samePlace(this.graph.nodes.values()).filter(nodes => nodes.some(n => changed(n) || n.parentWays.some(changed)));
+    const problems: SaveProblem[] = places.map(nodes => ({ kind: 'sameplace', entity: nodes.reduce((a, b) => (isOlder(b, a) ? b : a)), nodes }));
+    for (const way of this.graph.ways.values()) {
+      if (!changed(way)) continue;
+      if (new Set(way.nodes).size < 2) problems.push({ kind: 'fewnodes', entity: way, nodes: way.nodes });
+      if (way.nodes.length > MAX_WAY_NODES) problems.push({ kind: 'manynodes', entity: way, nodes: way.nodes });
+    }
+    return problems;
   }
 
   /** Open a changeset with these tags (Potlatch 3 XMLConnection.createChangeset). */
